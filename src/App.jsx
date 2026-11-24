@@ -252,6 +252,7 @@ const CAMBRIDGE_EXAMS = {
       camPart("reading", "Reading", 3, "Multiple choice", "reading"),
       camPart("reading", "Reading", 4, "Gapped text", "reading"),
       camPart("reading", "Reading", 5, "Multiple-choice cloze", "reading"),
+      camPart("reading", "Reading", 6, "Open cloze", "reading", "text"),
       camPart("writing", "Writing", 1, "Email", "writing", "none"),
       camPart("writing", "Writing", 2, "Article or story", "writing", "none"),
       camPart("listening", "Listening", 1, "Multiple choice", "listening"),
