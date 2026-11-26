@@ -255,7 +255,7 @@ const CAMBRIDGE_EXAMS = {
       camPart("reading", "Reading", 6, "Open cloze", "reading", "text"),
       camPart("writing", "Writing", 1, "Email", "writing", "none"),
       camPart("writing", "Writing", 2, "Article or story", "writing", "none"),
-      camPart("listening", "Listening", 1, "Multiple choice", "listening"),
+      camPart("listening", "Listening", 1, "Multiple choice (pictures)", "listening", "image"),
       camPart("listening", "Listening", 2, "Multiple choice", "listening"),
       camPart("listening", "Listening", 3, "Gap fill", "listening", "text"),
       camPart("listening", "Listening", 4, "Multiple choice", "listening"),
@@ -305,6 +305,7 @@ const CAMBRIDGE_LEVELS = Object.keys(CAMBRIDGE_EXAMS);
 const CAM_KIND_HINT = {
   choice: "Opción múltiple (A, B, C…)",
   text: "El alumno escribe la respuesta · se corrige sola",
+  image: "El alumno elige la foto correcta (A, B, C…)",
   dual: "Cada hablante tiene 2 preguntas (bloque 1 y bloque 2) con el mismo audio",
   none: "Enunciado de la redacción · el alumno la entrega como indiques",
 };
@@ -1453,6 +1454,27 @@ function QuestionBlock({ q, index, onAnswer, selected, examMode = false, reveale
             );
           })()}
         </div>
+      ) : q.kind === "image" ? (
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        {q.options.map((src, i) => {
+          const isCorrect = i === q.correctIndex;
+          const isSelected = selected === i;
+          let style = { borderColor: colors.line, color: colors.ink, backgroundColor: colors.card };
+          if (showFeedback && isSelected && isCorrect) style = { borderColor: colors.success, color: colors.success, backgroundColor: mix(colors.success, "#ffffff", 0.9) };
+          else if (showFeedback && isSelected && !isCorrect) style = { borderColor: colors.error, color: colors.error, backgroundColor: mix(colors.error, "#ffffff", 0.9) };
+          else if (showFeedback && isCorrect) style = { borderColor: colors.success, color: colors.success, backgroundColor: colors.card };
+          else if (!showFeedback && isSelected) style = { borderColor: colors.ink, color: colors.ink, backgroundColor: mix(colors.ink, colors.card, 0.92) };
+          return (
+            <button key={i} disabled={locked} onClick={() => onAnswer(i)} className="flex flex-col items-center gap-2 p-2 border-2 text-sm rounded-sm" style={{ ...sans, ...style }}>
+              <img src={src} alt={`Opción ${OPTION_LETTERS[i]}`} className="w-full max-h-44 object-contain" />
+              <span className="flex items-center gap-1 font-semibold">
+                {OPTION_LETTERS[i]}
+                {showFeedback && isSelected && (isCorrect ? <Check size={14} /> : <X size={14} />)}
+              </span>
+            </button>
+          );
+        })}
+      </div>
       ) : (
       <div className="grid sm:grid-cols-2 gap-2">
         {q.options.map((opt, i) => {
@@ -2398,7 +2420,9 @@ function AdminGate({ profile, onLogout, children }) {
 /*  Admin — tab: Contenido (exercise CRUD)                              */
 /* ------------------------------------------------------------------ */
 const EMPTY_QUESTION = (kind = "choice") =>
-  kind === "text"
+  kind === "image"
+    ? { id: uid(), kind: "image", question: "", options: ["", "", ""], correctIndex: 0, explanation: "", passage: "", audioUrl: "" }
+    : kind === "text"
     ? { id: uid(), kind: "text", question: "", options: [], correctIndex: 0, answers: [], explanation: "", passage: "", audioUrl: "" }
     : { id: uid(), question: "", options: ["", "", "", ""], correctIndex: 0, explanation: "", passage: "", audioUrl: "" };
 function emptyForm(type = "grammar", track = "civil") {
@@ -2477,6 +2501,11 @@ function cleanQuestion(q) {
   const { answersRaw, ...rest } = q;
   if (rest.kind === "text") {
     return { ...rest, options: [], correctIndex: 0, answers: (rest.answers || []).map((a) => a.trim()).filter(Boolean) };
+  }
+  // "image" questions keep their kind: their options are picture URLs.
+  if (rest.kind === "image") {
+    const { answers, ...image } = rest;
+    return image;
   }
   const { kind, answers, ...choice } = rest;
   return choice;
@@ -3195,11 +3224,12 @@ function ContentTab({ exercises, setExercises, track }) {
   const [bulkMessage, setBulkMessage] = useState("");
   const [audioBusy, setAudioBusy] = useState(false);
   const [questionAudioBusyIndex, setQuestionAudioBusyIndex] = useState(null);
+  const [optionImageBusy, setOptionImageBusy] = useState(null);
   const [theoryBusy, setTheoryBusy] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const isCam = mode === "cambridge";
   const partDef = isCam ? camPartOf(cExam, cPartKey) : form.part ? camPartOf(form.level, form.part) : null;
-  const defaultKind = partDef?.kind === "text" ? "text" : "choice";
+  const defaultKind = partDef?.kind === "text" ? "text" : partDef?.kind === "image" ? "image" : "choice";
   const isDual = partDef?.kind === "dual";
 
   function openCambridge(exam, partKey, exerciseId, excludeId) {
@@ -3333,6 +3363,19 @@ function ContentTab({ exercises, setExercises, track }) {
       return { ...f, questions: renumberSpeakers(kept) };
     });
   }
+  async function handleUploadOptionImage(qIndex, optIndex, e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setOptionImageBusy(`${qIndex}-${optIndex}`);
+    try {
+      const url = await api.uploadOptionImage(file);
+      updateOption(qIndex, optIndex, url);
+    } catch {
+      setMessage("No se pudo subir la foto. Prueba con otra imagen o inténtalo de nuevo.");
+    }
+    setOptionImageBusy(null);
+  }
   function addOption(qIndex) {
     setForm((f) => {
       const questions = [...f.questions];
@@ -3357,10 +3400,13 @@ function ContentTab({ exercises, setExercises, track }) {
       const questions = [...f.questions];
       const q = questions[qIndex];
       if ((q.kind || "choice") === kind) return f;
+      const wasChoice = !q.kind;
       questions[qIndex] =
         kind === "text"
           ? { ...q, kind: "text", answers: q.answers || [], options: [] }
-          : { ...q, kind: undefined, options: q.options?.length ? q.options : ["", "", "", ""] };
+          : kind === "image"
+          ? { ...q, kind: "image", options: ["", "", ""], correctIndex: 0 }
+          : { ...q, kind: undefined, options: wasChoice && q.options?.length ? q.options : ["", "", "", ""], correctIndex: wasChoice ? q.correctIndex : 0 };
       return { ...f, questions };
     });
   }
@@ -3704,9 +3750,11 @@ function ContentTab({ exercises, setExercises, track }) {
               <div className="flex items-center justify-between">
                 <span style={{ ...sans, color: cfg.colors.ink }} className="text-sm font-semibold">Preguntas</span>
                 <div className="flex items-center gap-3">
-                  <button type="button" onClick={() => setBulkOpen((s) => !s)} className="text-xs font-semibold underline" style={{ ...sans, color: "#5B6472" }}>
-                    {bulkOpen ? "Ocultar pegado en bloque" : "Pegar muchas preguntas a la vez"}
-                  </button>
+                  {bulkKind !== "image" && (
+                    <button type="button" onClick={() => setBulkOpen((s) => !s)} className="text-xs font-semibold underline" style={{ ...sans, color: "#5B6472" }}>
+                      {bulkOpen ? "Ocultar pegado en bloque" : "Pegar muchas preguntas a la vez"}
+                    </button>
+                  )}
                   <button type="button" onClick={isDual ? addSpeaker : addQuestion} className="flex items-center gap-1 text-xs font-semibold" style={{ ...sans, color: trackInfo(form.track).accent }}>
                     <Plus size={14} /> {isDual ? "Añadir hablante (2 bloques)" : "Añadir pregunta"}
                   </button>
@@ -3849,13 +3897,14 @@ function ContentTab({ exercises, setExercises, track }) {
                     <div className="flex items-center gap-2 text-xs" style={sans}>
                       <span style={{ color: "#5B6472" }}>Tipo:</span>
                       <select
-                        value={q.kind === "text" ? "text" : "choice"}
+                        value={q.kind === "text" ? "text" : q.kind === "image" ? "image" : "choice"}
                         onChange={(e) => changeQuestionKind(qi, e.target.value)}
                         className="border px-2 py-1 text-xs"
                         style={{ borderColor: cfg.colors.line }}
                       >
                         <option value="choice">Elegir opción</option>
                         <option value="text">Escribir la respuesta</option>
+                        <option value="image">Elegir foto</option>
                       </select>
                     </div>
                   )}
@@ -3891,6 +3940,46 @@ function ContentTab({ exercises, setExercises, track }) {
                         style={{ borderColor: cfg.colors.success }}
                       />
                     </label>
+                  ) : q.kind === "image" ? (
+                    <>
+                      <p style={{ ...sans, color: "#5B6472" }} className="text-xs">
+                        Sube una foto por opción (A, B, C…) y marca con el círculo cuál es la correcta.
+                      </p>
+                      <div className="grid sm:grid-cols-3 gap-3">
+                        {q.options.map((opt, oi) => (
+                          <div key={oi} className="border p-2 space-y-2" style={{ borderColor: q.correctIndex === oi ? cfg.colors.success : cfg.colors.line }}>
+                            <label className="flex items-center gap-2 text-xs" style={sans}>
+                              <input type="radio" name={`correct-${q.id}`} checked={q.correctIndex === oi} onChange={() => updateQuestion(qi, "correctIndex", oi)} />
+                              <span className="font-semibold">{OPTION_LETTERS[oi]}</span>
+                              <span style={{ color: "#5B6472" }}>{q.correctIndex === oi ? "Correcta" : ""}</span>
+                            </label>
+                            {opt ? (
+                              <img src={opt} alt="" className="w-full h-28 object-contain border" style={{ borderColor: cfg.colors.line }} />
+                            ) : (
+                              <div className="w-full h-28 border border-dashed flex items-center justify-center text-xs" style={{ borderColor: cfg.colors.line, color: "#5B6472", ...sans }}>
+                                Sin foto
+                              </div>
+                            )}
+                            <label
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-sm cursor-pointer w-fit"
+                              style={{ ...sans, backgroundColor: cfg.colors.ink, color: cfg.colors.bg, opacity: optionImageBusy === `${qi}-${oi}` ? 0.5 : 1 }}
+                            >
+                              <ImageIcon size={12} />
+                              {optionImageBusy === `${qi}-${oi}` ? "Subiendo…" : opt ? "Cambiar foto" : "Subir foto"}
+                              <input type="file" accept="image/*" onChange={(e) => handleUploadOptionImage(qi, oi, e)} disabled={optionImageBusy === `${qi}-${oi}`} className="hidden" />
+                            </label>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-3 text-xs" style={sans}>
+                        {q.options.length < OPTION_LETTERS.length && (
+                          <button type="button" onClick={() => addOption(qi)} className="underline" style={{ color: "#5B6472" }}>+ Añadir opción</button>
+                        )}
+                        {q.options.length > 2 && (
+                          <button type="button" onClick={() => removeLastOption(qi)} className="underline" style={{ color: "#5B6472" }}>− Quitar la última</button>
+                        )}
+                      </div>
+                    </>
                   ) : (
                     <>
                       <div className="grid sm:grid-cols-2 gap-2">
