@@ -1063,6 +1063,24 @@ function RichTextEditor({ value, onChange }) {
   const savedRange = useRef(null);
   const [imgBusy, setImgBusy] = useState(false);
   const [error, setError] = useState("");
+  // Colors chosen once and reused: the buttons apply them with a single click, and the
+  // little color boxes next to them change the color (and apply it right away).
+  const [textColor, setTextColor] = useState(() => {
+    try { return localStorage.getItem("richTextColor") || "#c0392b"; } catch { return "#c0392b"; }
+  });
+  const [markColor, setMarkColor] = useState(() => {
+    try { return localStorage.getItem("richMarkColor") || "#fff176"; } catch { return "#fff176"; }
+  });
+  function pickTextColor(c) {
+    setTextColor(c);
+    try { localStorage.setItem("richTextColor", c); } catch { /* the color just isn't remembered */ }
+    exec("foreColor", c);
+  }
+  function pickMarkColor(c) {
+    setMarkColor(c);
+    try { localStorage.setItem("richMarkColor", c); } catch { /* the color just isn't remembered */ }
+    exec("hiliteColor", c);
+  }
 
   // Load the value in (also when the form switches to another item or is cleared),
   // but never overwrite what the teacher is typing.
@@ -1154,14 +1172,20 @@ function RichTextEditor({ value, onChange }) {
         <Btn title="Cursiva" onClick={() => exec("italic")} style={{ fontStyle: "italic" }}>I</Btn>
         <Btn title="Subrayado" onClick={() => exec("underline")} style={{ textDecoration: "underline" }}>U</Btn>
         <Btn title="Tachado" onClick={() => exec("strikeThrough")} style={{ textDecoration: "line-through" }}>S</Btn>
-        <label className={`${btn} inline-flex items-center gap-1 cursor-pointer`} style={line} title="Color de la letra">
-          <span style={{ fontWeight: 700 }}>A</span>
-          <input type="color" defaultValue="#c0392b" onChange={(e) => exec("foreColor", e.target.value)} className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer" />
-        </label>
-        <label className={`${btn} inline-flex items-center gap-1 cursor-pointer`} style={line} title="Resaltar (color de fondo)">
-          <span style={{ backgroundColor: "#fff176", padding: "0 3px" }}>ab</span>
-          <input type="color" defaultValue="#fff176" onChange={(e) => exec("hiliteColor", e.target.value)} className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer" />
-        </label>
+        <span className="inline-flex items-center">
+          <Btn title="Poner el texto seleccionado en el color elegido" onClick={() => exec("foreColor", textColor)} style={{ fontWeight: 700, color: textColor, borderRightWidth: 0 }}>A</Btn>
+          <label className="h-8 w-7 border inline-flex items-center justify-center cursor-pointer" style={line} title="Cambiar el color de la letra">
+            <input type="color" value={textColor} onChange={(e) => pickTextColor(e.target.value)} className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer" />
+          </label>
+        </span>
+        <span className="inline-flex items-center">
+          <Btn title="Subrayar con el marcador (color elegido)" onClick={() => exec("hiliteColor", markColor)} style={{ borderRightWidth: 0 }}>
+            <span style={{ backgroundColor: markColor, padding: "0 4px" }}>Marcar</span>
+          </Btn>
+          <label className="h-8 w-7 border inline-flex items-center justify-center cursor-pointer" style={line} title="Cambiar el color del marcador">
+            <input type="color" value={markColor} onChange={(e) => pickMarkColor(e.target.value)} className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer" />
+          </label>
+        </span>
         <Btn title="Alinear a la izquierda" onClick={() => exec("justifyLeft")}>⟸</Btn>
         <Btn title="Centrar" onClick={() => exec("justifyCenter")}>≡</Btn>
         <Btn title="Alinear a la derecha" onClick={() => exec("justifyRight")}>⟹</Btn>
