@@ -120,6 +120,8 @@ const DEFAULT_CONFIG = {
   icons: { grammar: "", listening: "", reading: "", writing: "" },
   trackIcons: { civil: "", military: "" },
   articlesLabel: "Artículos",
+  // Theory can't be selected, copied, dragged or printed by students (admin switch in the Teoría tab).
+  protectTheory: true,
   // Line under each category card on the home page; {n} is the number of exercises.
   categoryCounts: {
     grammar: { one: "{n} ejercicio disponible", many: "{n} ejercicios disponibles" },
@@ -1033,16 +1035,21 @@ function richHasContent(html) {
 
 // Older theory was saved as plain text with line breaks; keep showing it as before.
 function RichText({ text }) {
-  const { colors, sans } = useTheme();
+  const { cfg, colors, sans, access } = useTheme();
   const html = useMemo(() => (looksLikeRichHtml(text) ? sanitizeRichHtml(text) : null), [text]);
+  // Deterrent only (screenshots can't be stopped): no selecting, copying, dragging or printing.
+  const protect = cfg.protectTheory && !access.isAdmin;
+  const stop = (e) => e.preventDefault();
+  const guard = protect ? { onCopy: stop, onCut: stop, onContextMenu: stop, onDragStart: stop } : {};
+  const protectClass = protect ? " rich-protected protect-print" : "";
   if (html === null) {
     return (
-      <p style={{ ...sans, color: "#5B6472" }} className="text-sm leading-relaxed whitespace-pre-line">
+      <p style={{ ...sans, color: "#5B6472" }} className={`text-sm leading-relaxed whitespace-pre-line${protectClass}`} {...guard}>
         {text}
       </p>
     );
   }
-  return <div className="rich-text text-sm" style={{ ...sans, color: colors.ink }} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className={`rich-text text-sm${protectClass}`} style={{ ...sans, color: colors.ink }} {...guard} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 const RICH_FONTS = [
@@ -6325,7 +6332,7 @@ function emptyMaterialForm(track = "civil", level = "", category = "grammar") {
   return { track, category, kind: "theory", title: "", body: "", fileUrl: "", fileName: "", level, icon: "" };
 }
 
-function MaterialsTab({ materials, setMaterials, track }) {
+function MaterialsTab({ materials, setMaterials, track, updateConfig }) {
   const { cfg, sans, trackInfo } = useTheme();
   const [form, setForm] = useState(emptyMaterialForm(track, LEVELS_BY_TRACK[track].includes("B2") ? "B2" : LEVELS_BY_TRACK[track][0]));
   const [editingId, setEditingId] = useState(null);
@@ -6438,6 +6445,22 @@ function MaterialsTab({ materials, setMaterials, track }) {
 
   return (
     <div>
+      <label className="flex items-start gap-3 p-4 mb-5 border cursor-pointer" style={{ borderColor: cfg.colors.line, backgroundColor: cfg.colors.card, ...sans }}>
+        <input
+          type="checkbox"
+          checked={!!cfg.protectTheory}
+          onChange={(e) => updateConfig({ protectTheory: e.target.checked })}
+          className="mt-1"
+        />
+        <span className="text-sm">
+          <strong style={{ color: cfg.colors.ink }}>Proteger la teoría contra copia</strong>
+          <span style={{ color: "#5B6472" }} className="block text-xs mt-0.5">
+            Los alumnos no pueden seleccionar, copiar, arrastrar las imágenes ni imprimir la teoría escrita. Es un freno, no una barrera
+            total: las capturas de pantalla no se pueden bloquear. Tú, como administrador, la ves y copias con normalidad. No afecta a
+            los documentos descargables.
+          </span>
+        </span>
+      </label>
       <p style={{ ...sans, color: "#5B6472" }} className="text-sm mb-5">
         Sube aquí la teoría (explicaciones escritas o documentos Word/PDF). Elige el nivel y la categoría arriba: los alumnos la verán en la
         pestaña <strong>Teoría</strong> de esa categoría, solo dentro de su examen.
@@ -6769,7 +6792,7 @@ function AdminPanel({ exercises, setExercises, articles, setArticles, materials,
       {tab === "content" && <ContentTab exercises={exercises} setExercises={setExercises} track={track} />}
       {tab === "articles" && <ArticlesTab articles={articles} setArticles={setArticles} track={track} />}
       {tab === "reviews" && <ReviewsTab reviews={reviews} setReviews={setReviews} />}
-      {tab === "materials" && <MaterialsTab materials={materials} setMaterials={setMaterials} track={track} />}
+      {tab === "materials" && <MaterialsTab materials={materials} setMaterials={setMaterials} track={track} updateConfig={updateConfig} />}
       {tab === "students" && <StudentsTab users={users} setUsers={setUsers} currentAdminId={profile?.id} submissions={submissions} exercises={exercises} />}
       {tab === "progress" && <ProgressTab users={users} submissions={submissions} />}
       {tab === "layout" && <LayoutTab cfg={cfg} updateConfig={updateConfig} />}
@@ -6961,9 +6984,9 @@ export default function App() {
       ...buildTheme(cfg, track),
       logoSrc: customLogo || LOGO_SRC,
       // Visitors browse everything but must sign in (and be approved) to open it.
-      access: { granted: hasAccess, request: () => setView({ name: "access" }) },
+      access: { granted: hasAccess, isAdmin: !!profile?.is_admin, request: () => setView({ name: "access" }) },
     }),
-    [cfg, customLogo, track, hasAccess]
+    [cfg, customLogo, track, hasAccess, profile?.is_admin]
   );
 
   const currentUser = profile;

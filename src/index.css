@@ -18,3 +18,8 @@ body {
 .rich-text table { border-collapse: collapse; margin: 0.6em 0; }
 .rich-text td, .rich-text th { border: 1px solid #d6cfbd; padding: 4px 8px; }
 .rich-text hr { margin: 1em 0; }
+
+/* Theory protection (admin switch): no selecting, dragging images or printing. */
+.rich-protected { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.rich-protected img { -webkit-user-drag: none; pointer-events: none; }
+@media print { .protect-print { display: none !important; } }
