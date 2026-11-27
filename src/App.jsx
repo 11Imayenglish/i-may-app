@@ -951,6 +951,248 @@ function Home({ exercises, articles, reviews, setView, track, currentUser }) {
 /* ------------------------------------------------------------------ */
 /*  Category list                                                       */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/*  Rich text (theory): editor for the admin, safe renderer for students */
+/* ------------------------------------------------------------------ */
+const RICH_TAGS = new Set(["P", "BR", "DIV", "SPAN", "STRONG", "B", "EM", "I", "U", "S", "STRIKE", "H1", "H2", "H3", "H4", "UL", "OL", "LI", "A", "IMG", "BLOCKQUOTE", "HR", "TABLE", "THEAD", "TBODY", "TR", "TD", "TH", "FONT", "SUB", "SUP"]);
+const RICH_DROP = new Set(["SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "FORM", "INPUT", "BUTTON", "TEXTAREA", "SELECT", "LINK", "META", "SVG", "MATH", "NOSCRIPT", "TEMPLATE"]);
+const RICH_STYLE_PROPS = new Set(["color", "background-color", "background", "font-family", "font-size", "font-weight", "font-style", "text-decoration", "text-decoration-line", "text-align"]);
+
+function cleanRichStyle(style) {
+  return style
+    .split(";")
+    .map((d) => d.trim())
+    .filter((d) => {
+      const i = d.indexOf(":");
+      if (i < 0) return false;
+      const prop = d.slice(0, i).trim().toLowerCase();
+      const val = d.slice(i + 1).trim().toLowerCase();
+      return RICH_STYLE_PROPS.has(prop) && !/url\(|expression|javascript|@import|[<>]/.test(val);
+    })
+    .join("; ");
+}
+
+// Keeps only formatting tags and safe attributes, so what the teacher writes can be
+// shown to students without any risk of scripts or hidden content.
+function sanitizeRichHtml(html) {
+  const doc = new DOMParser().parseFromString(`<body>${html || ""}</body>`, "text/html");
+  const walk = (node) => {
+    for (const child of [...node.childNodes]) {
+      if (child.nodeType === 3) continue;
+      if (child.nodeType !== 1) {
+        child.remove();
+        continue;
+      }
+      const tag = child.tagName;
+      if (RICH_DROP.has(tag)) {
+        child.remove();
+        continue;
+      }
+      if (!RICH_TAGS.has(tag)) {
+        walk(child);
+        child.replaceWith(...child.childNodes);
+        continue;
+      }
+      for (const attr of [...child.attributes]) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+        if (name === "style") {
+          const cleaned = cleanRichStyle(val);
+          if (cleaned) child.setAttribute("style", cleaned);
+          else child.removeAttribute("style");
+        } else if (name === "href" && tag === "A") {
+          if (!/^(https?:|mailto:|tel:)/i.test(val)) child.removeAttribute("href");
+        } else if (name === "src" && tag === "IMG") {
+          if (!/^https:/i.test(val)) child.removeAttribute("src");
+        } else if (!["alt", "width", "height", "color", "face", "size", "colspan", "rowspan"].includes(name)) {
+          child.removeAttribute(attr.name);
+        }
+      }
+      if (tag === "A") {
+        child.setAttribute("target", "_blank");
+        child.setAttribute("rel", "noopener noreferrer");
+      }
+      if (tag === "IMG" && !child.getAttribute("src")) {
+        child.remove();
+        continue;
+      }
+      walk(child);
+    }
+  };
+  walk(doc.body);
+  return doc.body.innerHTML;
+}
+
+const looksLikeRichHtml = (s) => /<\/?(p|div|br|span|strong|b|em|i|u|s|h[1-4]|ul|ol|li|img|a|font|table|blockquote)\b/i.test(s || "");
+
+function richHasContent(html) {
+  if (/<img\b/i.test(html || "")) return true;
+  const doc = new DOMParser().parseFromString(`<body>${html || ""}</body>`, "text/html");
+  return doc.body.textContent.trim().length > 0;
+}
+
+// Older theory was saved as plain text with line breaks; keep showing it as before.
+function RichText({ text }) {
+  const { colors, sans } = useTheme();
+  const html = useMemo(() => (looksLikeRichHtml(text) ? sanitizeRichHtml(text) : null), [text]);
+  if (html === null) {
+    return (
+      <p style={{ ...sans, color: "#5B6472" }} className="text-sm leading-relaxed whitespace-pre-line">
+        {text}
+      </p>
+    );
+  }
+  return <div className="rich-text text-sm" style={{ ...sans, color: colors.ink }} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+const RICH_FONTS = [
+  ["", "Tipo de letra"],
+  ["Georgia, serif", "Georgia (con serifa)"],
+  ["Arial, Helvetica, sans-serif", "Arial"],
+  ["'Trebuchet MS', sans-serif", "Trebuchet"],
+  ["Verdana, sans-serif", "Verdana"],
+  ["'Courier New', monospace", "Courier (máquina)"],
+  ["'Comic Sans MS', cursive", "Comic Sans (manuscrita)"],
+];
+const RICH_SIZES = [["", "Tamaño"], ["2", "Pequeño"], ["3", "Normal"], ["4", "Mediano"], ["5", "Grande"], ["6", "Muy grande"]];
+
+function RichTextEditor({ value, onChange }) {
+  const { cfg, sans } = useTheme();
+  const ref = useRef(null);
+  const lastHtml = useRef(null);
+  const savedRange = useRef(null);
+  const [imgBusy, setImgBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  // Load the value in (also when the form switches to another item or is cleared),
+  // but never overwrite what the teacher is typing.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || value === lastHtml.current) return;
+    el.innerHTML = looksLikeRichHtml(value) ? sanitizeRichHtml(value) : (value || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>");
+    lastHtml.current = value;
+  }, [value]);
+
+  function emit() {
+    const html = ref.current.innerHTML;
+    lastHtml.current = html;
+    onChange(html);
+  }
+  function saveSel() {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount && ref.current.contains(sel.anchorNode)) savedRange.current = sel.getRangeAt(0).cloneRange();
+  }
+  function restoreSel() {
+    ref.current.focus();
+    if (savedRange.current) {
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(savedRange.current);
+    }
+  }
+  function exec(cmd, arg) {
+    restoreSel();
+    document.execCommand("styleWithCSS", false, true);
+    document.execCommand(cmd, false, arg);
+    saveSel();
+    emit();
+  }
+  function handlePaste(e) {
+    const html = e.clipboardData.getData("text/html");
+    const text = e.clipboardData.getData("text/plain");
+    e.preventDefault();
+    const clean = html ? sanitizeRichHtml(html) : text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>");
+    document.execCommand("insertHTML", false, clean);
+    emit();
+  }
+  function handleLink() {
+    saveSel();
+    const url = window.prompt("Dirección del enlace (por ejemplo https://…):", "https://");
+    if (!url) return;
+    exec("createLink", /^(https?:|mailto:|tel:)/i.test(url) ? url : `https://${url}`);
+  }
+  async function handleImage(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setImgBusy(true);
+    setError("");
+    try {
+      const url = await api.uploadOptionImage(file, "theory", 1200);
+      exec("insertImage", url);
+    } catch {
+      setError("No se pudo subir la imagen. Inténtalo de nuevo.");
+    }
+    setImgBusy(false);
+  }
+
+  const btn = "px-2 h-8 min-w-8 border text-xs rounded-sm hover:opacity-70";
+  const line = { borderColor: cfg.colors.line, backgroundColor: cfg.colors.card, color: cfg.colors.ink };
+  const keep = (e) => e.preventDefault();
+  const Btn = ({ title, onClick, children, style }) => (
+    <button type="button" title={title} onMouseDown={keep} onClick={onClick} className={btn} style={{ ...line, ...style }}>
+      {children}
+    </button>
+  );
+
+  return (
+    <div className="border" style={{ borderColor: cfg.colors.line }}>
+      <div className="flex flex-wrap items-center gap-1.5 p-2 border-b" style={{ borderColor: cfg.colors.line, backgroundColor: cfg.colors.card, ...sans }}>
+        <select defaultValue="" onChange={(e) => { if (e.target.value) exec("fontName", e.target.value); e.target.value = ""; }} className="h-8 border text-xs px-1" style={line}>
+          {RICH_FONTS.map(([v, l]) => <option key={l} value={v}>{l}</option>)}
+        </select>
+        <select defaultValue="" onChange={(e) => { if (e.target.value) exec("fontSize", e.target.value); e.target.value = ""; }} className="h-8 border text-xs px-1" style={line}>
+          {RICH_SIZES.map(([v, l]) => <option key={l} value={v}>{l}</option>)}
+        </select>
+        <select defaultValue="" onChange={(e) => { if (e.target.value) exec("formatBlock", e.target.value); e.target.value = ""; }} className="h-8 border text-xs px-1" style={line}>
+          <option value="">Párrafo…</option>
+          <option value="P">Texto normal</option>
+          <option value="H2">Título</option>
+          <option value="H3">Subtítulo</option>
+        </select>
+        <Btn title="Negrita" onClick={() => exec("bold")} style={{ fontWeight: 700 }}>B</Btn>
+        <Btn title="Cursiva" onClick={() => exec("italic")} style={{ fontStyle: "italic" }}>I</Btn>
+        <Btn title="Subrayado" onClick={() => exec("underline")} style={{ textDecoration: "underline" }}>U</Btn>
+        <Btn title="Tachado" onClick={() => exec("strikeThrough")} style={{ textDecoration: "line-through" }}>S</Btn>
+        <label className={`${btn} inline-flex items-center gap-1 cursor-pointer`} style={line} title="Color de la letra">
+          <span style={{ fontWeight: 700 }}>A</span>
+          <input type="color" defaultValue="#c0392b" onChange={(e) => exec("foreColor", e.target.value)} className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer" />
+        </label>
+        <label className={`${btn} inline-flex items-center gap-1 cursor-pointer`} style={line} title="Resaltar (color de fondo)">
+          <span style={{ backgroundColor: "#fff176", padding: "0 3px" }}>ab</span>
+          <input type="color" defaultValue="#fff176" onChange={(e) => exec("hiliteColor", e.target.value)} className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer" />
+        </label>
+        <Btn title="Alinear a la izquierda" onClick={() => exec("justifyLeft")}>⟸</Btn>
+        <Btn title="Centrar" onClick={() => exec("justifyCenter")}>≡</Btn>
+        <Btn title="Alinear a la derecha" onClick={() => exec("justifyRight")}>⟹</Btn>
+        <Btn title="Lista con viñetas" onClick={() => exec("insertUnorderedList")}>• Lista</Btn>
+        <Btn title="Lista numerada" onClick={() => exec("insertOrderedList")}>1. Lista</Btn>
+        <Btn title="Enlace" onClick={handleLink}>Enlace</Btn>
+        <label className={`${btn} inline-flex items-center gap-1 cursor-pointer`} style={{ ...line, opacity: imgBusy ? 0.5 : 1 }} title="Insertar una imagen" onMouseDown={saveSel}>
+          <ImageIcon size={13} /> {imgBusy ? "Subiendo…" : "Imagen"}
+          <input type="file" accept="image/*" onChange={handleImage} disabled={imgBusy} className="hidden" />
+        </label>
+        <Btn title="Quitar el formato" onClick={() => exec("removeFormat")}>Quitar formato</Btn>
+        <Btn title="Deshacer" onClick={() => exec("undo")}>↶</Btn>
+        <Btn title="Rehacer" onClick={() => exec("redo")}>↷</Btn>
+      </div>
+      <div
+        ref={ref}
+        contentEditable
+        suppressContentEditableWarning
+        onInput={emit}
+        onKeyUp={saveSel}
+        onMouseUp={saveSel}
+        onBlur={saveSel}
+        onPaste={handlePaste}
+        className="rich-text p-3 text-sm min-h-[260px] max-h-[560px] overflow-y-auto outline-none"
+        style={{ ...sans, color: cfg.colors.ink, backgroundColor: "#ffffff" }}
+      />
+      {error && <p style={{ ...sans, color: cfg.colors.error }} className="text-xs px-3 pb-2">{error}</p>}
+    </div>
+  );
+}
+
 function MaterialsSection({ materials, type, track, userLevel, embedded = false }) {
   const { cfg, colors, serif, sans, trackInfo, access } = useTheme();
   const t = trackInfo(track);
@@ -979,7 +1221,7 @@ function MaterialsSection({ materials, type, track, userLevel, embedded = false 
         {list.map((m) => (
           <li key={m.id} className="border" style={{ borderColor: colors.line, backgroundColor: colors.card }}>
             {m.kind === "theory" ? (
-              <button onClick={() => (access.granted ? setOpenId(openId === m.id ? null : m.id) : access.request())} className="w-full text-left p-3">
+              <><button onClick={() => (access.granted ? setOpenId(openId === m.id ? null : m.id) : access.request())} className="w-full text-left p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span style={{ ...sans, color: colors.ink }} className="text-sm font-medium flex items-center gap-2">
                     {m.icon ? <EmojiPreview value={m.icon} size={14} /> : <BookOpen size={14} style={{ color: t.accent }} />} {m.title}
@@ -988,12 +1230,13 @@ function MaterialsSection({ materials, type, track, userLevel, embedded = false 
                     {!access.granted ? <><Lock size={11} /> Con cuenta</> : openId === m.id ? "Ocultar" : "Leer"}
                   </span>
                 </div>
+                </button>
                 {openId === m.id && (
-                  <p style={{ ...sans, color: "#5B6472" }} className="text-sm mt-2 leading-relaxed whitespace-pre-line">
-                    {m.body}
-                  </p>
+                  <div className="px-3 pb-3">
+                    <RichText text={m.body} />
+                  </div>
                 )}
-              </button>
+              </>
             ) : (
               <a
                 href={access.granted ? m.fileUrl : "#"}
@@ -1061,7 +1304,7 @@ function TemarioView({ materials, track, setView, currentUser }) {
                 {byCategory[key].map((m) => (
                   <li key={m.id} className="border" style={{ borderColor: colors.line, backgroundColor: colors.card }}>
                     {m.kind === "theory" ? (
-                      <button onClick={() => (access.granted ? setOpenId(openId === m.id ? null : m.id) : access.request())} className="w-full text-left p-3">
+                      <><button onClick={() => (access.granted ? setOpenId(openId === m.id ? null : m.id) : access.request())} className="w-full text-left p-3">
                         <div className="flex items-center justify-between gap-2">
                           <span style={{ ...sans, color: colors.ink }} className="text-sm font-medium flex items-center gap-2">
                             {m.icon ? <EmojiPreview value={m.icon} size={14} /> : <BookOpen size={14} style={{ color: t.accent }} />} {m.title}
@@ -1071,12 +1314,13 @@ function TemarioView({ materials, track, setView, currentUser }) {
                     {!access.granted ? <><Lock size={11} /> Con cuenta</> : openId === m.id ? "Ocultar" : "Leer"}
                   </span>
                         </div>
-                        {openId === m.id && (
-                          <p style={{ ...sans, color: "#5B6472" }} className="text-sm mt-2 leading-relaxed whitespace-pre-line">
-                            {m.body}
-                          </p>
-                        )}
-                      </button>
+                        </button>
+                {openId === m.id && (
+                  <div className="px-3 pb-3">
+                    <RichText text={m.body} />
+                  </div>
+                )}
+              </>
                     ) : (
                       <a
                 href={access.granted ? m.fileUrl : "#"}
@@ -6112,7 +6356,7 @@ function MaterialsTab({ materials, setMaterials, track }) {
       setMessage("Añade un título.");
       return;
     }
-    if (form.kind === "theory" && !form.body.trim()) {
+    if (form.kind === "theory" && !richHasContent(form.body)) {
       setMessage("Escribe el texto de la explicación teórica.");
       return;
     }
@@ -6125,7 +6369,7 @@ function MaterialsTab({ materials, setMaterials, track }) {
       category: form.category,
       kind: form.kind,
       title: form.title.trim(),
-      body: form.kind === "theory" ? form.body.trim() : "",
+      body: form.kind === "theory" ? sanitizeRichHtml(form.body).trim() : "",
       fileUrl: form.kind === "file" ? form.fileUrl.trim() : "",
       fileName: form.kind === "file" ? form.fileName.trim() : "",
       level: form.level,
@@ -6227,10 +6471,13 @@ function MaterialsTab({ materials, setMaterials, track }) {
           <IconField value={form.icon} onChange={(v) => updateField("icon", v)} library={cfg.emojiLibrary} />
 
           {form.kind === "theory" ? (
-            <label className="text-sm block" style={sans}>
+            <div className="text-sm" style={sans}>
               Texto de la explicación
-              <textarea value={form.body} onChange={(e) => updateField("body", e.target.value)} rows={10} className="mt-1 w-full border px-3 py-2" style={{ borderColor: cfg.colors.line }} />
-            </label>
+              <p style={{ color: "#5B6472" }} className="text-xs mb-1">
+                Puedes cambiar la letra y su color, subrayar, resaltar, poner títulos, listas, enlaces e imágenes. Se ve igual para los alumnos.
+              </p>
+              <RichTextEditor value={form.body} onChange={(html) => updateField("body", html)} />
+            </div>
           ) : (
             <div className="text-sm" style={sans}>
               Documento (Word, PDF…)
