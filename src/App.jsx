@@ -2089,7 +2089,7 @@ function shuffleGrouped(questions) {
 const EXAM_DURATION_SECONDS = 60 * 60;
 
 function ExerciseDetail({ exercise, setView, track, currentUser, priorSubmission, onRecordSubmission }) {
-  const { cfg, colors, serif, sans, trackInfo } = useTheme();
+  const { cfg, colors, serif, sans, trackInfo, activity } = useTheme();
   const t = trackInfo(track);
   // Cambridge part exercises: fixed question order (the gaps are numbered in
   // the text), corrected when the student finishes, optional time limit.
@@ -2294,6 +2294,7 @@ function ExerciseDetail({ exercise, setView, track, currentUser, priorSubmission
         <a
           href={exercise.theoryFileUrl}
           download={exercise.theoryFileName || "teoria"}
+          onClick={() => activity.log("exercise", exercise.id, "downloaded")}
           className="flex items-center gap-2 p-4 mb-6 border text-sm font-medium"
           style={{ borderColor: t.accent, backgroundColor: t.accentSoft, color: t.accentDeep, ...sans }}
         >
