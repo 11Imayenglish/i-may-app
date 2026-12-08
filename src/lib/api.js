@@ -502,6 +502,19 @@ export async function fetchSubmissions() {
   return (data || []).map(rowToSubmission);
 }
 
+// What each student has downloaded or marked as completed (theory, documents,
+// writings). Only a record for the teacher: nothing disappears for the student.
+export async function fetchActivity(userId) {
+  const { data, error } = await supabase.from("activity").select("*").eq("user_id", userId).order("last_at", { ascending: false });
+  if (error) throw error;
+  return (data || []).map((r) => ({ itemType: r.item_type, itemId: r.item_id, action: r.action, times: r.times, lastAt: r.last_at }));
+}
+
+export async function logActivity(itemType, itemId, action) {
+  const { error } = await supabase.rpc("log_activity", { p_type: itemType, p_item: itemId, p_action: action });
+  if (error) throw error;
+}
+
 export async function upsertSubmission({ userId, exerciseId, score, total }) {
   const { error } = await supabase.from("submissions").upsert(
     { user_id: userId, exercise_id: exerciseId, score, total, completed_at: new Date().toISOString() },

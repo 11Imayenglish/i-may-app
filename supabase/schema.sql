@@ -99,6 +99,18 @@ create table if not exists submissions (
   unique (user_id, exercise_id)
 );
 
+-- What a student has downloaded or marked as completed (theory, documents, writings).
+create table if not exists activity (
+  user_id uuid not null references profiles(id) on delete cascade,
+  item_type text not null check (item_type in ('material','exercise')),
+  item_id uuid not null,
+  action text not null check (action in ('completed','downloaded')),
+  times int not null default 1,
+  first_at timestamptz not null default now(),
+  last_at timestamptz not null default now(),
+  primary key (user_id, item_id, action)
+);
+
 create table if not exists writing_drafts (
   user_id uuid not null references profiles(id) on delete cascade,
   exercise_id uuid not null references exercises(id) on delete cascade,
@@ -288,6 +300,26 @@ create policy "submissions: student inserts own" on submissions for insert
   with check (user_id = auth.uid());
 create policy "submissions: student updates own" on submissions for update
   using (user_id = auth.uid());
+
+-- activity: a student records their own; the admin reads everyone's.
+alter table activity enable row level security;
+create policy "activity: read own or admin" on activity for select
+  using (user_id = auth.uid() or is_admin());
+create policy "activity: student inserts own" on activity for insert
+  with check (user_id = auth.uid() and is_approved());
+create policy "activity: student updates own" on activity for update
+  using (user_id = auth.uid());
+
+create or replace function log_activity(p_type text, p_item uuid, p_action text)
+returns void
+language sql
+security invoker set search_path = public
+as $$
+  insert into activity (user_id, item_type, item_id, action)
+  values (auth.uid(), p_type, p_item, p_action)
+  on conflict (user_id, item_id, action) do update set times = activity.times + 1, last_at = now();
+$$;
+grant execute on function log_activity(text, uuid, text) to authenticated;
 
 -- writing_drafts: a student manages their own rows only
 create policy "writing_drafts: own rows" on writing_drafts for select

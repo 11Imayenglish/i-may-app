@@ -11,6 +11,8 @@ import {
   Check,
   X,
   ChevronLeft,
+  ChevronRight,
+  ChevronDown,
   Plus,
   Trash2,
   Volume2,
@@ -122,6 +124,8 @@ const DEFAULT_CONFIG = {
   articlesLabel: "Artículos",
   // Theory can't be selected, copied, dragged or printed by students (admin switch in the Teoría tab).
   protectTheory: true,
+  // Theory "tabs" (Unidad 1, Vocabulario…) per área + nivel + categoría, in display order.
+  theorySections: [],
   // Line under each category card on the home page; {n} is the number of exercises.
   categoryCounts: {
     grammar: { one: "{n} ejercicio disponible", many: "{n} ejercicios disponibles" },
@@ -179,6 +183,7 @@ function mergeConfig(saved) {
     colors: { ...DEFAULT_CONFIG.colors, ...(s.colors || {}) },
     categoryLabels: { ...DEFAULT_CONFIG.categoryLabels, ...(s.categoryLabels || {}) },
     icons: { ...DEFAULT_CONFIG.icons, ...(s.icons || {}) },
+    theorySections: Array.isArray(s.theorySections) ? s.theorySections : [],
     categoryCounts: Object.fromEntries(
       Object.keys(DEFAULT_CONFIG.categoryCounts).map((key) => [key, { ...DEFAULT_CONFIG.categoryCounts[key], ...(s.categoryCounts?.[key] || {}) }])
     ),
@@ -1224,10 +1229,333 @@ function RichTextEditor({ value, onChange }) {
   );
 }
 
-function MaterialsSection({ materials, type, track, userLevel, embedded = false }) {
-  const { cfg, colors, serif, sans, trackInfo, access } = useTheme();
+const sectionScope = (x) => `${x.track}|${x.level || ""}|${x.category}`;
+const byNewest = (a, b) => new Date(b.dateAdded) - new Date(a.dateAdded);
+
+// Applies the teacher's order to the materials of one área/nivel/categoría: the named
+// tabs first, and whatever is not inside any tab afterwards (new items on top).
+function arrangeScope(items, sections, scope) {
+  const map = new Map(items.map((m) => [m.id, m]));
+  const used = new Set();
+  const take = (ids) => (ids || []).map((id) => map.get(id)).filter((m) => m && !used.has(m.id) && used.add(m.id));
+  const groups = sections.filter((s) => !s.loose && sectionScope(s) === scope).map((s) => ({ section: s, items: take(s.items) }));
+  const ordered = take(sections.find((s) => s.loose && sectionScope(s) === scope)?.items);
+  const rest = items.filter((m) => !used.has(m.id)).sort(byNewest);
+  return { groups, loose: [...rest, ...ordered] };
+}
+
+// Same for a list that may mix levels (level-specific first, "todos los niveles" last).
+function arrangeTheory(items, sections) {
+  const scopes = [...new Set(items.map(sectionScope))].sort(
+    (a, b) => Number(a.split("|")[1] === "") - Number(b.split("|")[1] === "") || a.localeCompare(b)
+  );
+  const groups = [];
+  const loose = [];
+  scopes.forEach((scope) => {
+    const r = arrangeScope(items.filter((m) => sectionScope(m) === scope), sections, scope);
+    groups.push(...r.groups.filter((g) => g.items.length));
+    loose.push(...r.loose);
+  });
+  return { groups, loose };
+}
+
+function CompleteButton({ type, id, label }) {
+  const { access, activity, colors, sans } = useTheme();
+  if (!access.granted) return null;
+  const done = activity.has(id);
+  return (
+    <button
+      type="button"
+      onClick={() => activity.log(type, id, "completed")}
+      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-sm border"
+      style={{ ...sans, borderColor: colors.success, color: done ? "#ffffff" : colors.ink, backgroundColor: done ? colors.success : "transparent" }}
+    >
+      <Check size={13} /> {done ? "Completado" : label}
+    </button>
+  );
+}
+
+function TheoryItem({ m, track, showLevel }) {
+  const { colors, sans, trackInfo, access, activity } = useTheme();
   const t = trackInfo(track);
-  const [openId, setOpenId] = useState(null);
+  const [open, setOpen] = useState(false);
+  const done = access.granted && activity.has(m.id);
+  const title = (
+    <span style={{ ...sans, color: colors.ink }} className="text-sm font-medium flex items-center gap-2 flex-wrap">
+      {m.icon ? (
+        <EmojiPreview value={m.icon} size={14} />
+      ) : m.kind === "theory" ? (
+        <BookOpen size={14} style={{ color: t.accent }} />
+      ) : (
+        <FileText size={14} style={{ color: t.accent }} />
+      )}
+      {m.title}
+      {showLevel && m.level && (
+        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-sm" style={{ backgroundColor: t.accentSoft, color: t.accentDeep }}>{levelChipLabel(m.level)}</span>
+      )}
+      {done && <Check size={14} style={{ color: colors.success }} aria-label="Hecho" />}
+    </span>
+  );
+  return (
+    <li className="border" style={{ borderColor: colors.line, backgroundColor: colors.card }}>
+      {m.kind === "theory" ? (
+        <>
+          <button onClick={() => (access.granted ? setOpen((o) => !o) : access.request())} className="w-full text-left p-3">
+            <div className="flex items-center justify-between gap-2">
+              {title}
+              <span style={{ ...sans, color: "#5B6472" }} className="text-xs flex items-center gap-1">
+                {!access.granted ? <><Lock size={11} /> Con cuenta</> : open ? "Ocultar" : "Leer"}
+              </span>
+            </div>
+          </button>
+          {open && (
+            <div className="px-3 pb-3">
+              <RichText text={m.body} />
+              <div className="mt-3">
+                <CompleteButton type="material" id={m.id} label="Marcar como completado" />
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <a
+          href={access.granted ? m.fileUrl : "#"}
+          onClick={(e) => {
+            if (!access.granted) {
+              e.preventDefault();
+              access.request();
+            } else activity.log("material", m.id, "downloaded");
+          }}
+          download={access.granted ? m.fileName || m.title : undefined}
+          className="flex items-center justify-between gap-2 p-3"
+        >
+          {title}
+          <span style={{ ...sans, color: t.accent }} className="text-xs font-semibold flex items-center gap-1">
+            {access.granted ? "Descargar" : <><Lock size={11} /> Con cuenta</>}
+          </span>
+        </a>
+      )}
+    </li>
+  );
+}
+
+// Theory grouped in the teacher's tabs, which open and close.
+function TheoryList({ items, track, showLevel = false }) {
+  const { cfg, colors, sans, access, activity } = useTheme();
+  const [openIds, setOpenIds] = useState(() => new Set());
+  const { groups, loose } = arrangeTheory(items, cfg.theorySections);
+  const toggle = (id) =>
+    setOpenIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const list = (arr) => (
+    <ul className="space-y-2">
+      {arr.map((m) => <TheoryItem key={m.id} m={m} track={track} showLevel={showLevel} />)}
+    </ul>
+  );
+  return (
+    <div className="space-y-2">
+      {groups.map(({ section, items: inside }) => {
+        const open = openIds.has(section.id);
+        const done = access.granted ? inside.filter((m) => activity.has(m.id)).length : 0;
+        return (
+          <div key={section.id} className="border" style={{ borderColor: colors.line }}>
+            <button
+              onClick={() => toggle(section.id)}
+              aria-expanded={open}
+              className="w-full flex items-center justify-between gap-3 p-3 text-left"
+              style={{ backgroundColor: colors.card }}
+            >
+              <span style={{ ...sans, color: colors.ink }} className="text-sm font-semibold flex items-center gap-2">
+                {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />} {section.name}
+              </span>
+              <span style={{ ...sans, color: "#5B6472" }} className="text-xs">
+                {done > 0 ? `${done}/${inside.length} hechos` : `${inside.length}`}
+              </span>
+            </button>
+            {open && <div className="p-3 border-t" style={{ borderColor: colors.line }}>{list(inside)}</div>}
+          </div>
+        );
+      })}
+      {loose.length > 0 && (
+        <div className={groups.length ? "pt-3" : ""}>
+          {groups.length > 0 && (
+            <div style={{ ...sans, color: "#5B6472" }} className="text-xs uppercase tracking-widest font-semibold mb-2">Otros materiales</div>
+          )}
+          {list(loose)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Admin: create, rename, delete and order the theory tabs, and drag items between them.
+function TheoryOrganizer({ scope, items, editingId, onEdit, onDelete, updateConfig }) {
+  const { cfg, sans } = useTheme();
+  const [newName, setNewName] = useState("");
+  const drag = useRef(null);
+  const sections = cfg.theorySections;
+  const key = sectionScope(scope);
+  const { groups, loose } = arrangeScope(items, sections, key);
+  const save = (next) => updateConfig({ theorySections: next });
+  const idsOf = (bucket) => (bucket === "loose" ? loose : groups.find((g) => g.section.id === bucket)?.items || []).map((m) => m.id);
+
+  function setBucket(bucket, ids, movedId) {
+    const next = sections.map((s) => ({ ...s, items: (s.items || []).filter((x) => x !== movedId) }));
+    const target = next.find((s) => (bucket === "loose" ? s.loose && sectionScope(s) === key : s.id === bucket));
+    if (target) target.items = ids;
+    else next.push({ id: uid(), loose: true, ...scope, name: "", items: ids });
+    save(next);
+  }
+  function placeItem(itemId, bucket, beforeId) {
+    if (itemId === beforeId) return;
+    const ids = idsOf(bucket).filter((x) => x !== itemId);
+    const at = beforeId ? ids.indexOf(beforeId) : -1;
+    ids.splice(at < 0 ? ids.length : at, 0, itemId);
+    setBucket(bucket, ids, itemId);
+  }
+  function shiftItem(itemId, bucket, dir) {
+    const ids = idsOf(bucket);
+    const i = ids.indexOf(itemId);
+    const j = i + dir;
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    setBucket(bucket, ids, itemId);
+  }
+  function swapSections(a, b) {
+    const next = [...sections];
+    const i = next.findIndex((s) => s.id === a);
+    const j = next.findIndex((s) => s.id === b);
+    [next[i], next[j]] = [next[j], next[i]];
+    save(next);
+  }
+  function moveSectionBefore(id, beforeId) {
+    if (id === beforeId) return;
+    const moving = sections.find((s) => s.id === id);
+    const next = sections.filter((s) => s.id !== id);
+    next.splice(next.findIndex((s) => s.id === beforeId), 0, moving);
+    save(next);
+  }
+  function addSection() {
+    const name = newName.trim();
+    if (!name) return;
+    save([...sections, { id: uid(), ...scope, name, items: [] }]);
+    setNewName("");
+  }
+  function renameSection(id, name) {
+    if (name.trim()) save(sections.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
+  }
+  function removeSection(s) {
+    if (!window.confirm(`¿Quitar la pestaña "${s.name}"? Lo que hay dentro NO se borra: queda en "Sin pestaña".`)) return;
+    save(sections.filter((x) => x.id !== s.id));
+  }
+
+  const over = (e) => e.preventDefault();
+  const dropOnBucket = (bucket, beforeId) => (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const d = drag.current;
+    drag.current = null;
+    if (!d) return;
+    if (d.kind === "item") placeItem(d.id, bucket, beforeId);
+    else if (d.kind === "section" && bucket !== "loose") moveSectionBefore(d.id, bucket);
+  };
+  const start = (kind, id) => (e) => {
+    e.stopPropagation();
+    drag.current = { kind, id };
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", id);
+  };
+  const arrow = "px-1.5 text-xs border rounded-sm disabled:opacity-30";
+  const line = { borderColor: cfg.colors.line };
+
+  const row = (m, bucket, i, total) => (
+    <li
+      key={m.id}
+      draggable
+      onDragStart={start("item", m.id)}
+      onDragOver={over}
+      onDrop={dropOnBucket(bucket, m.id)}
+      className="flex items-center gap-2 p-2 border text-sm cursor-grab"
+      style={{ borderColor: editingId === m.id ? cfg.colors.ink : cfg.colors.line, backgroundColor: cfg.colors.card }}
+    >
+      <span style={{ color: "#5B6472" }} aria-hidden>⠿</span>
+      <div className="min-w-0 flex-1">
+        <div style={{ ...sans, color: cfg.colors.ink }} className="font-medium truncate"><TitleIcon value={m.icon} />{m.title}</div>
+        <div style={{ ...sans, color: "#5B6472" }} className="text-xs">{m.kind === "theory" ? "Explicación escrita" : "Documento"}</div>
+      </div>
+      <button type="button" className={arrow} style={line} disabled={i === 0} onClick={() => shiftItem(m.id, bucket, -1)} title="Subir">▲</button>
+      <button type="button" className={arrow} style={line} disabled={i === total - 1} onClick={() => shiftItem(m.id, bucket, 1)} title="Bajar">▼</button>
+      <button type="button" onClick={() => onEdit(m)} style={{ color: cfg.colors.ink }} title="Editar"><Pencil size={15} /></button>
+      <button type="button" onClick={() => onDelete(m)} style={{ color: cfg.colors.error }} title="Eliminar"><Trash2 size={15} /></button>
+    </li>
+  );
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <input
+          value={newName}
+          onChange={(e) => setNewName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addSection(); } }}
+          placeholder="Nombre de la pestaña (Unidad 1, Vocabulario…)"
+          className="flex-1 border px-3 py-2 text-sm"
+          style={line}
+        />
+        <button type="button" onClick={addSection} className="px-3 py-2 text-xs font-semibold rounded-sm" style={{ ...sans, backgroundColor: cfg.colors.ink, color: cfg.colors.bg }}>
+          + Crear pestaña
+        </button>
+      </div>
+      <p style={{ ...sans, color: "#5B6472" }} className="text-xs">
+        Arrastra cada elemento (⠿) para ordenarlo o meterlo en una pestaña. Arrastra una pestaña por su cabecera para cambiar el orden. También valen las flechas.
+      </p>
+
+      {groups.map(({ section, items: inside }, gi) => (
+        <div key={section.id} className="border" style={line} onDragOver={over} onDrop={dropOnBucket(section.id, null)}>
+          <div draggable onDragStart={start("section", section.id)} className="flex items-center gap-2 p-2 cursor-grab" style={{ backgroundColor: mix(cfg.colors.ink, "#ffffff", 0.93) }}>
+            <span style={{ color: "#5B6472" }} aria-hidden>⠿</span>
+            <input
+              key={section.name}
+              defaultValue={section.name}
+              onBlur={(e) => { if (e.target.value.trim() !== section.name) renameSection(section.id, e.target.value); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
+              className="flex-1 min-w-0 border px-2 py-1 text-sm font-semibold"
+              style={{ ...sans, ...line }}
+              title="Cambiar el nombre"
+            />
+            <button type="button" className={arrow} style={line} disabled={gi === 0} onClick={() => swapSections(section.id, groups[gi - 1].section.id)} title="Subir pestaña">▲</button>
+            <button type="button" className={arrow} style={line} disabled={gi === groups.length - 1} onClick={() => swapSections(section.id, groups[gi + 1].section.id)} title="Bajar pestaña">▼</button>
+            <button type="button" onClick={() => removeSection(section)} style={{ color: cfg.colors.error }} title="Quitar pestaña"><Trash2 size={15} /></button>
+          </div>
+          <ul className="p-2 space-y-2">
+            {inside.map((m, i) => row(m, section.id, i, inside.length))}
+            {inside.length === 0 && (
+              <li style={{ ...sans, color: "#5B6472" }} className="text-xs italic p-2 border border-dashed">Arrastra aquí lo que quieras que vaya en esta pestaña.</li>
+            )}
+          </ul>
+        </div>
+      ))}
+
+      <div onDragOver={over} onDrop={dropOnBucket("loose", null)}>
+        <div style={{ ...sans, color: "#5B6472" }} className="text-xs uppercase tracking-widest font-semibold mb-2">Sin pestaña</div>
+        <ul className="space-y-2">
+          {loose.map((m, i) => row(m, "loose", i, loose.length))}
+          {loose.length === 0 && (
+            <li style={{ ...sans, color: "#5B6472" }} className="text-xs italic p-2 border border-dashed">
+              {items.length ? "Todo está dentro de alguna pestaña." : "Todavía no hay teoría en esta categoría y nivel."}
+            </li>
+          )}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function MaterialsSection({ materials, type, track, userLevel, embedded = false }) {
+  const { sans } = useTheme();
   const list = useMemo(
     () =>
       materials
@@ -1248,50 +1576,13 @@ function MaterialsSection({ materials, type, track, userLevel, embedded = false 
           Teoría y recursos descargables
         </h3>
       )}
-      <ul className="space-y-2">
-        {list.map((m) => (
-          <li key={m.id} className="border" style={{ borderColor: colors.line, backgroundColor: colors.card }}>
-            {m.kind === "theory" ? (
-              <><button onClick={() => (access.granted ? setOpenId(openId === m.id ? null : m.id) : access.request())} className="w-full text-left p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span style={{ ...sans, color: colors.ink }} className="text-sm font-medium flex items-center gap-2">
-                    {m.icon ? <EmojiPreview value={m.icon} size={14} /> : <BookOpen size={14} style={{ color: t.accent }} />} {m.title}
-                  </span>
-                  <span style={{ ...sans, color: "#5B6472" }} className="text-xs flex items-center gap-1">
-                    {!access.granted ? <><Lock size={11} /> Con cuenta</> : openId === m.id ? "Ocultar" : "Leer"}
-                  </span>
-                </div>
-                </button>
-                {openId === m.id && (
-                  <div className="px-3 pb-3">
-                    <RichText text={m.body} />
-                  </div>
-                )}
-              </>
-            ) : (
-              <a
-                href={access.granted ? m.fileUrl : "#"}
-                onClick={access.granted ? undefined : (e) => { e.preventDefault(); access.request(); }}
-                download={access.granted ? m.fileName || m.title : undefined}
-                className="flex items-center justify-between gap-2 p-3"
-              >
-                <span style={{ ...sans, color: colors.ink }} className="text-sm font-medium flex items-center gap-2">
-                  {m.icon ? <EmojiPreview value={m.icon} size={14} /> : <FileText size={14} style={{ color: t.accent }} />} {m.title}
-                </span>
-                <span style={{ ...sans, color: t.accent }} className="text-xs font-semibold flex items-center gap-1">
-                  {access.granted ? "Descargar" : <><Lock size={11} /> Con cuenta</>}
-                </span>
-              </a>
-            )}
-          </li>
-        ))}
-      </ul>
+      <TheoryList items={list} track={track} />
     </div>
   );
 }
 
 function TemarioView({ materials, track, setView, currentUser }) {
-  const { cfg, colors, serif, sans, trackInfo, access } = useTheme();
+  const { cfg, colors, serif, sans, trackInfo } = useTheme();
   const t = trackInfo(track);
   const userLevel = currentUser?.level;
   const byCategory = useMemo(() => {
@@ -1304,7 +1595,6 @@ function TemarioView({ materials, track, setView, currentUser }) {
     return map;
   }, [materials, track, userLevel]);
   const hasAny = CATEGORY_KEYS.some((key) => byCategory[key].length > 0);
-  const [openId, setOpenId] = useState(null);
 
   return (
     <div className="max-w-4xl mx-auto px-6 py-12">
@@ -1331,46 +1621,7 @@ function TemarioView({ materials, track, setView, currentUser }) {
                   Ver ejercicios
                 </button>
               </div>
-              <ul className="space-y-2">
-                {byCategory[key].map((m) => (
-                  <li key={m.id} className="border" style={{ borderColor: colors.line, backgroundColor: colors.card }}>
-                    {m.kind === "theory" ? (
-                      <><button onClick={() => (access.granted ? setOpenId(openId === m.id ? null : m.id) : access.request())} className="w-full text-left p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span style={{ ...sans, color: colors.ink }} className="text-sm font-medium flex items-center gap-2">
-                            {m.icon ? <EmojiPreview value={m.icon} size={14} /> : <BookOpen size={14} style={{ color: t.accent }} />} {m.title}
-                            {m.level && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-sm" style={{ backgroundColor: t.accentSoft, color: t.accentDeep }}>{levelChipLabel(m.level)}</span>}
-                          </span>
-                          <span style={{ ...sans, color: "#5B6472" }} className="text-xs flex items-center gap-1">
-                    {!access.granted ? <><Lock size={11} /> Con cuenta</> : openId === m.id ? "Ocultar" : "Leer"}
-                  </span>
-                        </div>
-                        </button>
-                {openId === m.id && (
-                  <div className="px-3 pb-3">
-                    <RichText text={m.body} />
-                  </div>
-                )}
-              </>
-                    ) : (
-                      <a
-                href={access.granted ? m.fileUrl : "#"}
-                onClick={access.granted ? undefined : (e) => { e.preventDefault(); access.request(); }}
-                download={access.granted ? m.fileName || m.title : undefined}
-                className="flex items-center justify-between gap-2 p-3"
-              >
-                        <span style={{ ...sans, color: colors.ink }} className="text-sm font-medium flex items-center gap-2">
-                          {m.icon ? <EmojiPreview value={m.icon} size={14} /> : <FileText size={14} style={{ color: t.accent }} />} {m.title}
-                          {m.level && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-sm" style={{ backgroundColor: t.accentSoft, color: t.accentDeep }}>{levelChipLabel(m.level)}</span>}
-                        </span>
-                        <span style={{ ...sans, color: t.accent }} className="text-xs font-semibold flex items-center gap-1">
-                  {access.granted ? "Descargar" : <><Lock size={11} /> Con cuenta</>}
-                </span>
-                      </a>
-                    )}
-                  </li>
-                ))}
-              </ul>
+              <TheoryList items={byCategory[key]} track={track} showLevel />
             </div>
           ))}
         </div>
@@ -2095,6 +2346,9 @@ function ExerciseDetail({ exercise, setView, track, currentUser, priorSubmission
               Mínimo recomendado: {exercise.minWords} palabras.
             </p>
           )}
+          <div className="mt-5">
+            <CompleteButton type="exercise" id={exercise.id} label="Marcar redacción como completada" />
+          </div>
         </div>
       ) : (
         <div>
@@ -5256,7 +5510,7 @@ function PlanBadge({ plan, planStartDate, colors, sans }) {
 // What the student sees about themselves: optional photo, contracted plan and
 // expiry, and progress in percentages. Never shows the teacher's private notes.
 function MyProfileView({ profile, track, exercises, submissions, onProfileChange }) {
-  const { cfg, colors, serif, sans, trackInfo } = useTheme();
+  const { cfg, colors, serif, sans, trackInfo, activity } = useTheme();
   const t = trackInfo(track);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -5298,7 +5552,10 @@ function MyProfileView({ profile, track, exercises, submissions, onProfileChange
   const rows = CATEGORY_KEYS.map((key) => {
     const done = mine.filter((s) => s.exerciseType === key);
     const available = exercises.filter((e) => e.type === key && e.track === track && matchesLevel(e.level, profile.level)).length;
-    return { key, done: done.length, available: Math.max(available, done.length), score: pct(done) };
+    // Writings aren't graded: they count when the student marks them as completed.
+    const marked = key === "writing" ? exercises.filter((e) => e.type === key && e.track === track && activity.has(e.id)).length : 0;
+    const count = done.length + marked;
+    return { key, done: count, available: Math.max(available, count), score: done.length ? pct(done) : null };
   });
   const totalDone = rows.reduce((a, r) => a + r.done, 0);
   const totalAvail = rows.reduce((a, r) => a + r.available, 0);
@@ -5390,7 +5647,7 @@ function MyProfileView({ profile, track, exercises, submissions, onProfileChange
                   <div className="h-full rounded-full" style={{ width: `${done}%`, backgroundColor: t.accent }} />
                 </div>
                 <p style={{ ...sans, color: "#5B6472" }} className="text-xs mt-2">
-                  {r.done} de {r.available} hechos{r.done ? ` · acierto ${r.score}%` : ""}
+                  {r.done} de {r.available} hechos{r.score !== null ? ` · acierto ${r.score}%` : ""}
                 </p>
               </div>
             );
@@ -5408,8 +5665,22 @@ function emptyStudentNote() {
 }
 
 // Teacher-only file for one student: private notes + what they have done on the platform.
-function StudentFicha({ user, submissions, exercises, onBack }) {
+function StudentFicha({ user, submissions, exercises, materials, onBack }) {
   const { cfg, sans, serif } = useTheme();
+  const [acts, setActs] = useState(null);
+  const [actsError, setActsError] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setActs(null);
+    setActsError(false);
+    api
+      .fetchActivity(user.id)
+      .then((a) => !cancelled && setActs(a))
+      .catch(() => !cancelled && setActsError(true));
+    return () => {
+      cancelled = true;
+    };
+  }, [user.id]);
   const [note, setNote] = useState(emptyStudentNote());
   const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState("");
@@ -5469,6 +5740,26 @@ function StudentFicha({ user, submissions, exercises, onBack }) {
     const available = exercises.filter((e) => e.type === key && e.track === area && matchesLevel(e.level, user.level)).length;
     return { key, done, available };
   });
+
+  // Downloads and "completed" marks for the selected área.
+  const records = (acts || [])
+    .map((a) => {
+      const item = (a.itemType === "material" ? materials : exercises).find((x) => x.id === a.itemId);
+      if (!item || item.track !== area) return null;
+      const category = a.itemType === "material" ? item.category : item.type;
+      const section = cfg.theorySections.find((s) => !s.loose && s.items?.includes(item.id));
+      const what = a.action === "downloaded" ? "Documento descargado" : a.itemType === "material" ? "Teoría completada" : "Redacción completada";
+      return { ...a, title: item.title, where: [cfg.categoryLabels[category], item.level ? levelChipLabel(item.level) : "", section?.name].filter(Boolean).join(" · "), what };
+    })
+    .filter(Boolean);
+  const doneIds = new Set((acts || []).map((a) => a.itemId));
+  const tabSummary = cfg.theorySections
+    .filter((s) => !s.loose && s.track === area && matchesLevel(s.level, user.level))
+    .map((s) => {
+      const inside = (s.items || []).filter((id) => materials.some((m) => m.id === id && sectionScope(m) === sectionScope(s)));
+      return { id: s.id, name: s.name, where: [cfg.categoryLabels[s.category], s.level ? levelChipLabel(s.level) : ""].filter(Boolean).join(" · "), done: inside.filter((id) => doneIds.has(id)).length, total: inside.length };
+    })
+    .filter((s) => s.total > 0);
   const field = "mt-1 w-full border px-3 py-2 text-sm";
   const line = { borderColor: cfg.colors.line };
 
@@ -5638,11 +5929,64 @@ function StudentFicha({ user, submissions, exercises, onBack }) {
           </>
         )}
       </div>
+
+      <div className="space-y-3">
+        <h4 style={{ ...serif, color: cfg.colors.ink }} className="text-base font-semibold">
+          Teoría, documentos y redacciones — {area === "military" ? "Militar" : "Civil"}
+        </h4>
+        {actsError ? (
+          <p style={{ ...sans, color: cfg.colors.error }} className="text-sm">No se pudo cargar. Comprueba que has ejecutado el SQL del registro de actividad.</p>
+        ) : acts === null ? (
+          <p style={{ ...sans, color: "#5B6472" }} className="text-sm">Cargando…</p>
+        ) : (
+          <>
+            {tabSummary.length > 0 && (
+              <div className="grid sm:grid-cols-2 gap-2">
+                {tabSummary.map((s) => (
+                  <div key={s.id} className="p-3 border" style={{ ...line, backgroundColor: cfg.colors.card }}>
+                    <div style={{ ...sans, color: cfg.colors.ink }} className="text-sm font-medium">{s.name}</div>
+                    <div style={{ ...sans, color: "#5B6472" }} className="text-xs">{s.where} · {s.done} de {s.total} hechos</div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {records.length === 0 ? (
+              <p style={{ ...sans, color: "#5B6472" }} className="text-sm italic">Todavía no ha descargado ni completado nada en esta área.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm border-collapse">
+                  <thead>
+                    <tr style={{ ...sans, color: "#5B6472" }} className="text-left text-xs uppercase">
+                      <th className="pb-2 pr-3">Qué</th>
+                      <th className="pb-2 pr-3">Acción</th>
+                      <th className="pb-2 pr-3">Veces</th>
+                      <th className="pb-2">Última vez</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {records.map((r) => (
+                      <tr key={`${r.itemId}-${r.action}`} className="border-t" style={line}>
+                        <td style={{ ...sans, color: cfg.colors.ink }} className="py-2 pr-3">
+                          {r.title}
+                          <span style={{ color: "#5B6472" }} className="block text-xs">{r.where}</span>
+                        </td>
+                        <td style={{ ...sans, color: "#5B6472" }} className="py-2 pr-3">{r.what}</td>
+                        <td style={{ ...sans, color: cfg.colors.ink }} className="py-2 pr-3">{r.times}</td>
+                        <td style={{ ...sans, color: "#5B6472" }} className="py-2">{formatDate(r.lastAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }
 
-function StudentsTab({ users, setUsers, currentAdminId, submissions, exercises }) {
+function StudentsTab({ users, setUsers, currentAdminId, submissions, exercises, materials }) {
   const { cfg, sans, serif } = useTheme();
   const [filter, setFilter] = useState("pending");
   const [openId, setOpenId] = useState(null);
@@ -5701,7 +6045,7 @@ function StudentsTab({ users, setUsers, currentAdminId, submissions, exercises }
 
   const openUser = openId ? users.find((u) => u.id === openId) : null;
   if (openUser) {
-    return <StudentFicha user={openUser} submissions={submissions || []} exercises={exercises || []} onBack={() => setOpenId(null)} />;
+    return <StudentFicha user={openUser} submissions={submissions || []} exercises={exercises || []} materials={materials || []} onBack={() => setOpenId(null)} />;
   }
 
   const pendingCount = visibleUsers.filter((u) => u.status === "pending").length;
@@ -6338,6 +6682,7 @@ function MaterialsTab({ materials, setMaterials, track, updateConfig }) {
   const [editingId, setEditingId] = useState(null);
   const [message, setMessage] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
+  const [formSection, setFormSection] = useState("");
 
   // The pills (área, nivel, categoría) choose both what the list shows and where the next item is published.
   const pill = (active) => ({
@@ -6355,6 +6700,7 @@ function MaterialsTab({ materials, setMaterials, track, updateConfig }) {
     setEditingId(null);
     setMessage("");
     setForm((f) => ({ ...emptyMaterialForm(f.track, f.level, f.category), ...patch }));
+    setFormSection("");
   }
 
   function pickTrack(key) {
@@ -6365,6 +6711,20 @@ function MaterialsTab({ materials, setMaterials, track, updateConfig }) {
     setEditingId(m.id);
     setMessage("");
     setForm({ track: m.track, category: m.category, kind: m.kind, title: m.title, body: m.body, fileUrl: m.fileUrl, fileName: m.fileName, level: m.level, icon: m.icon || "" });
+    setFormSection(cfg.theorySections.find((s) => !s.loose && s.items?.includes(m.id))?.id || "");
+  }
+
+  // Puts the saved item in the tab chosen in the form (or takes it out of any tab).
+  function applySection(itemId) {
+    const sections = cfg.theorySections;
+    const current = sections.find((s) => !s.loose && s.items?.includes(itemId))?.id || "";
+    if (current === formSection) return;
+    updateConfig({
+      theorySections: sections.map((s) => {
+        const items = (s.items || []).filter((x) => x !== itemId);
+        return { ...s, items: s.id === formSection ? [...items, itemId] : items };
+      }),
+    });
   }
 
   async function handleUploadFile(e) {
@@ -6411,11 +6771,13 @@ function MaterialsTab({ materials, setMaterials, track, updateConfig }) {
       if (editingId) {
         const saved = await api.updateMaterial(editingId, item);
         setMaterials((prev) => prev.map((m) => (m.id === editingId ? saved : m)));
+        applySection(saved.id);
         setEditingId(null);
         setMessage("Cambios guardados.");
       } else {
         const created = await api.insertMaterial(item);
         setMaterials((prev) => [created, ...prev]);
+        applySection(created.id);
         setMessage("Publicado correctamente.");
       }
       setForm(emptyMaterialForm(form.track, form.level, form.category));
@@ -6463,7 +6825,8 @@ function MaterialsTab({ materials, setMaterials, track, updateConfig }) {
       </label>
       <p style={{ ...sans, color: "#5B6472" }} className="text-sm mb-5">
         Sube aquí la teoría (explicaciones escritas o documentos Word/PDF). Elige el nivel y la categoría arriba: los alumnos la verán en la
-        pestaña <strong>Teoría</strong> de esa categoría, solo dentro de su examen.
+        pestaña <strong>Teoría</strong> de esa categoría, solo dentro de su examen. A la derecha puedes crear pestañas (Unidad 1,
+        Vocabulario…) y ordenarlo todo arrastrando.
       </p>
 
       <div className="flex items-center gap-2 flex-wrap mb-3">
@@ -6515,6 +6878,16 @@ function MaterialsTab({ materials, setMaterials, track, updateConfig }) {
             <input value={form.title} onChange={(e) => updateField("title", e.target.value)} className="mt-1 w-full border px-3 py-2" style={{ borderColor: cfg.colors.line }} placeholder={form.kind === "theory" ? "Ej. Cómo usar los conectores" : "Ej. Phrasal verbs — Part 1"} />
           </label>
 
+          <label className="text-sm block" style={sans}>
+            Pestaña donde aparece
+            <select value={formSection} onChange={(e) => setFormSection(e.target.value)} className="mt-1 w-full border px-3 py-2" style={{ borderColor: cfg.colors.line }}>
+              <option value="">Sin pestaña</option>
+              {cfg.theorySections
+                .filter((s) => !s.loose && sectionScope(s) === sectionScope(form))
+                .map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>
+
           <IconField value={form.icon} onChange={(v) => updateField("icon", v)} library={cfg.emojiLibrary} />
 
           {form.kind === "theory" ? (
@@ -6554,29 +6927,14 @@ function MaterialsTab({ materials, setMaterials, track, updateConfig }) {
           <div style={{ ...sans, color: cfg.colors.ink }} className="text-sm font-semibold mb-3">
             Publicado en {form.level ? levelChipLabel(form.level) : "Todos los niveles"} · {cfg.categoryLabels[form.category]}
           </div>
-          <ul className="space-y-2 max-h-[70vh] overflow-y-auto pr-1">
-            {list.map((m) => (
-              <li
-                key={m.id}
-                className="flex items-center justify-between gap-2 p-3 border text-sm"
-                style={{ borderColor: editingId === m.id ? cfg.colors.ink : cfg.colors.line, backgroundColor: cfg.colors.card }}
-              >
-                <div className="min-w-0">
-                  <div style={{ ...sans, color: cfg.colors.ink }} className="font-medium truncate"><TitleIcon value={m.icon} />{m.title}</div>
-                  <div style={{ ...sans, color: "#5B6472" }} className="text-xs">
-                    {m.kind === "theory" ? "Explicación escrita" : "Documento"} · {formatDate(m.dateAdded)}
-                  </div>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <button onClick={() => startEdit(m)} style={{ color: cfg.colors.ink }} title="Editar"><Pencil size={16} /></button>
-                  <button onClick={() => handleDelete(m)} style={{ color: cfg.colors.error }} title="Eliminar"><Trash2 size={16} /></button>
-                </div>
-              </li>
-            ))}
-            {list.length === 0 && (
-              <p style={{ ...sans, color: "#5B6472" }} className="text-sm italic">Todavía no hay teoría en esta categoría y nivel.</p>
-            )}
-          </ul>
+          <TheoryOrganizer
+            scope={{ track: form.track, level: form.level, category: form.category }}
+            items={list}
+            editingId={editingId}
+            onEdit={startEdit}
+            onDelete={handleDelete}
+            updateConfig={updateConfig}
+          />
         </div>
       </div>
     </div>
@@ -6793,7 +7151,7 @@ function AdminPanel({ exercises, setExercises, articles, setArticles, materials,
       {tab === "articles" && <ArticlesTab articles={articles} setArticles={setArticles} track={track} />}
       {tab === "reviews" && <ReviewsTab reviews={reviews} setReviews={setReviews} />}
       {tab === "materials" && <MaterialsTab materials={materials} setMaterials={setMaterials} track={track} updateConfig={updateConfig} />}
-      {tab === "students" && <StudentsTab users={users} setUsers={setUsers} currentAdminId={profile?.id} submissions={submissions} exercises={exercises} />}
+      {tab === "students" && <StudentsTab users={users} setUsers={setUsers} currentAdminId={profile?.id} submissions={submissions} exercises={exercises} materials={materials} />}
       {tab === "progress" && <ProgressTab users={users} submissions={submissions} />}
       {tab === "layout" && <LayoutTab cfg={cfg} updateConfig={updateConfig} />}
       {tab === "appearance" && <AppearanceTab cfg={cfg} updateConfig={updateConfig} customLogo={customLogo} onSetCustomLogo={onSetCustomLogo} onClearCustomLogo={onClearCustomLogo} />}
@@ -6857,6 +7215,7 @@ export default function App() {
   const [materials, setMaterials] = useState(null);
   const [reviews, setReviews] = useState([]);
   const [submissions, setSubmissions] = useState([]);
+  const [activityRows, setActivityRows] = useState([]);
   const [profile, setProfile] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [recoveryMode, setRecoveryMode] = useState(false);
@@ -6911,6 +7270,7 @@ export default function App() {
       if (!session) {
         setProfile(null);
         setSubmissions([]);
+        setActivityRows([]);
         setAuthReady(true);
         return;
       }
@@ -6919,6 +7279,7 @@ export default function App() {
         setProfile(p);
         if (p && p.status === "approved") {
           setSubmissions(await api.fetchSubmissions());
+          api.fetchActivity(p.id).then(setActivityRows).catch(() => {});
         }
       } finally {
         setAuthReady(true);
@@ -6932,6 +7293,16 @@ export default function App() {
     setView({ name: "home" });
     api.setPreferredTrack(next);
   }, []);
+
+  // Downloads and "completed" marks of the student who is logged in.
+  const logActivity = useCallback(
+    (itemType, itemId, action) => {
+      if (!profile || profile.is_admin) return;
+      setActivityRows((prev) => [{ itemType, itemId, action }, ...prev.filter((a) => !(a.itemId === itemId && a.action === action))]);
+      api.logActivity(itemType, itemId, action).catch(() => {});
+    },
+    [profile]
+  );
 
   const recordSubmission = useCallback((entry) => {
     setSubmissions((prev) => {
@@ -6985,8 +7356,9 @@ export default function App() {
       logoSrc: customLogo || LOGO_SRC,
       // Visitors browse everything but must sign in (and be approved) to open it.
       access: { granted: hasAccess, isAdmin: !!profile?.is_admin, request: () => setView({ name: "access" }) },
+      activity: { has: (id) => activityRows.some((a) => a.itemId === id), log: logActivity },
     }),
-    [cfg, customLogo, track, hasAccess, profile?.is_admin]
+    [cfg, customLogo, track, hasAccess, profile?.is_admin, activityRows, logActivity]
   );
 
   const currentUser = profile;
