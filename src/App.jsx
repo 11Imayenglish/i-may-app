@@ -2576,6 +2576,11 @@ function AuthScreen({ mode, setMode, form, setForm, error, info, busy, onSignup,
             style={{ borderColor: colors.line }}
           />
         )}
+        {!isSignup && !isReset && (
+          <button type="button" onClick={() => setMode("reset")} className="block ml-auto text-sm font-semibold underline" style={{ ...sans, color: colors.ink }}>
+            ¿Olvidaste tu contraseña?
+          </button>
+        )}
         {isSignup && (
           <input
             type="password"
@@ -2623,15 +2628,6 @@ function AuthScreen({ mode, setMode, form, setForm, error, info, busy, onSignup,
           >
             {isSignup ? "¿Ya tienes cuenta? Inicia sesión" : "¿No tienes cuenta? Regístrate"}
           </button>
-          {!isSignup && (
-            <button
-              onClick={() => setMode("reset")}
-              className="w-full text-center text-xs underline mt-2"
-              style={{ ...sans, color: "#5B6472" }}
-            >
-              ¿Olvidaste tu contraseña?
-            </button>
-          )}
         </>
       )}
     </div>
@@ -2753,6 +2749,8 @@ function RejectedScreen({ user, onLogout }) {
 
 function authErrorMessage(err) {
   const msg = err?.message || "";
+  if (/only request this after|for security purposes/i.test(msg)) return "Te acabamos de enviar un correo. Espera un minuto antes de pedir otro.";
+  if (/rate limit/i.test(msg)) return "Se han enviado demasiados correos seguidos. Vuelve a intentarlo dentro de un rato.";
   if (/invalid login credentials/i.test(msg))
     return "Email o contraseña incorrectos. Si no recuerdas la contraseña (o te registraste dos veces), pulsa «¿Olvidaste tu contraseña?» y elige una nueva.";
   if (/email not confirmed/i.test(msg)) return "Tu email aún no está confirmado. Revisa tu correo (y la carpeta de spam) y pulsa el enlace de confirmación.";
@@ -2823,7 +2821,7 @@ function StudentAuthGate({ profile, onLogout, children }) {
     setBusy(true);
     try {
       await api.requestPasswordReset(form.email.trim().toLowerCase());
-      setInfo("Si existe una cuenta con ese email, te hemos enviado un enlace para cambiar la contraseña.");
+      setInfo("Si hay una cuenta con ese email, te acabamos de enviar automáticamente un correo con un enlace para poner una contraseña nueva. Puede tardar unos minutos: mira también en Spam o Promociones.");
     } catch (err) {
       setError(authErrorMessage(err));
     }
@@ -7209,7 +7207,12 @@ class ErrorBoundary extends Component {
 /* ------------------------------------------------------------------ */
 /*  Root                                                                */
 /* ------------------------------------------------------------------ */
+// Set when someone arrives from an email link that is expired or already used.
+// Read at load time, before the auth library touches the address.
+const EMAIL_LINK_FAILED = typeof window !== "undefined" && /error_code=|error=access_denied/.test(window.location.hash);
+
 export default function App() {
+  const [linkFailed, setLinkFailed] = useState(EMAIL_LINK_FAILED);
   useAcademyFonts();
   const [exercises, setExercises] = useState(null);
   const [articles, setArticles] = useState(null);
@@ -7522,6 +7525,26 @@ export default function App() {
     <ThemeContext.Provider value={theme}>
       <div className="min-h-screen" style={{ backgroundColor: cfg.colors.bg, ...theme.sans }}>
         <Navbar view={view} setView={setView} track={track} setTrack={setTrack} currentUser={profile} />
+        {linkFailed && !profile && (
+          <div className="max-w-3xl mx-auto mt-6 px-6">
+            <div className="p-4 border flex items-center justify-between gap-4 flex-wrap" style={{ borderColor: cfg.colors.error, backgroundColor: cfg.colors.card, ...theme.sans }}>
+              <p className="text-sm flex-1 min-w-[220px]" style={{ color: cfg.colors.ink }}>
+                El enlace del correo ha caducado o ya se había usado. Pide uno nuevo en «Iniciar sesión» → «¿Olvidaste tu contraseña?».
+              </p>
+              <button
+                onClick={() => {
+                  setLinkFailed(false);
+                  window.history.replaceState(null, "", window.location.pathname);
+                  setView({ name: "access" });
+                }}
+                className="px-4 py-2 text-sm font-semibold rounded-sm"
+                style={{ backgroundColor: cfg.colors.ink, color: cfg.colors.bg }}
+              >
+                Iniciar sesión
+              </button>
+            </div>
+          </div>
+        )}
         <ErrorBoundary key={boundaryKey} onRecover={recoverFromError}>
           {gatedContent}
         </ErrorBoundary>
