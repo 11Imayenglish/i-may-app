@@ -1038,10 +1038,63 @@ function richHasContent(html) {
   return doc.body.textContent.trim().length > 0;
 }
 
+/* Web addresses and emails written in any text become clickable links. */
+const LINK_PATTERN = /((?:https?:\/\/|www\.)[^\s<>"']+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+)/gi;
+
+// Splits a text into plain pieces and links; punctuation at the end stays outside.
+function splitLinks(text) {
+  return String(text || "")
+    .split(LINK_PATTERN)
+    .flatMap((piece, i) => {
+      if (i % 2 === 0) return piece ? [{ text: piece }] : [];
+      const tail = piece.match(/[.,;:!?)\]}»]+$/)?.[0] || "";
+      const core = tail ? piece.slice(0, -tail.length) : piece;
+      const href = /^https?:\/\//i.test(core) ? core : /^www\./i.test(core) ? `https://${core}` : `mailto:${core}`;
+      return tail ? [{ text: core, href }, { text: tail }] : [{ text: core, href }];
+    });
+}
+
+function Linkify({ text }) {
+  return splitLinks(text).map((part, i) =>
+    part.href ? (
+      <a key={i} href={part.href} target="_blank" rel="noopener noreferrer" className="underline break-all" style={{ color: "#1d4ed8" }}>
+        {part.text}
+      </a>
+    ) : (
+      <Fragment key={i}>{part.text}</Fragment>
+    )
+  );
+}
+
+// The same for formatted theory: only text that isn't already inside a link.
+function linkifyHtml(html) {
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  nodes.forEach((node) => {
+    if (node.parentElement.closest("a")) return;
+    const parts = splitLinks(node.textContent);
+    if (!parts.some((part) => part.href)) return;
+    node.replaceWith(
+      ...parts.map((part) => {
+        if (!part.href) return doc.createTextNode(part.text);
+        const a = doc.createElement("a");
+        a.setAttribute("href", part.href);
+        a.setAttribute("target", "_blank");
+        a.setAttribute("rel", "noopener noreferrer");
+        a.textContent = part.text;
+        return a;
+      })
+    );
+  });
+  return doc.body.innerHTML;
+}
+
 // Older theory was saved as plain text with line breaks; keep showing it as before.
 function RichText({ text }) {
   const { cfg, colors, sans, access } = useTheme();
-  const html = useMemo(() => (looksLikeRichHtml(text) ? sanitizeRichHtml(text) : null), [text]);
+  const html = useMemo(() => (looksLikeRichHtml(text) ? linkifyHtml(sanitizeRichHtml(text)) : null), [text]);
   // Deterrent only (screenshots can't be stopped): no selecting, copying, dragging or printing.
   const protect = cfg.protectTheory && !access.isAdmin;
   const stop = (e) => e.preventDefault();
@@ -1050,7 +1103,7 @@ function RichText({ text }) {
   if (html === null) {
     return (
       <p style={{ ...sans, color: "#5B6472" }} className={`text-sm leading-relaxed whitespace-pre-line${protectClass}`} {...guard}>
-        {text}
+        <Linkify text={text} />
       </p>
     );
   }
@@ -1669,7 +1722,7 @@ function CategoryList({ type, exercises, materials, setView, focusId, track, sub
             <span style={{ ...sans, color: t.accentDeep }} className="text-sm font-semibold">Cómo entregar tu redacción</span>
           </div>
           <p style={{ ...sans, color: t.accentDeep }} className="text-sm leading-relaxed whitespace-pre-line">
-            {cfg.copy[track].writingSubmission}
+            <Linkify text={cfg.copy[track].writingSubmission} />
           </p>
         </div>
       )}
@@ -1788,7 +1841,7 @@ function CambridgeCategory({ type, exercises, materials, setView, initialPart, t
             <span style={{ ...sans, color: t.accentDeep }} className="text-sm font-semibold">Cómo entregar tu redacción</span>
           </div>
           <p style={{ ...sans, color: t.accentDeep }} className="text-sm leading-relaxed whitespace-pre-line">
-            {cfg.copy[track].writingSubmission}
+            <Linkify text={cfg.copy[track].writingSubmission} />
           </p>
         </div>
       )}
@@ -1933,7 +1986,7 @@ function QuestionBlock({ q, index, onAnswer, selected, examMode = false, reveale
       )}
       {showContext && q.passage && (
         <div className="p-3 mb-3 border text-sm leading-relaxed whitespace-pre-line" style={{ borderColor: colors.line, backgroundColor: mix(colors.ink, "#ffffff", 0.96), color: colors.ink, ...sans }}>
-          {q.passage}
+          <Linkify text={q.passage} />
         </div>
       )}
       <p style={{ ...sans, color: colors.ink }} className="font-medium mb-3 whitespace-pre-line">
@@ -2282,11 +2335,11 @@ function ExerciseDetail({ exercise, setView, track, currentUser, priorSubmission
       {exercise.instructions && (exercise.type === "writing" && exercise.track === "civil" ? (
         <div className="p-5 mb-4 border" style={{ borderColor: t.accent, backgroundColor: t.accentSoft }}>
           <div style={{ ...sans, color: t.accentDeep }} className="text-[11px] font-semibold uppercase tracking-widest mb-2">Enunciado</div>
-          <p style={{ ...sans, color: t.accentDeep }} className="text-sm leading-relaxed whitespace-pre-line">{exercise.instructions}</p>
+          <p style={{ ...sans, color: t.accentDeep }} className="text-sm leading-relaxed whitespace-pre-line"><Linkify text={exercise.instructions} /></p>
         </div>
       ) : (
         <p style={{ ...sans, color: "#5B6472" }} className={`mb-6 italic ${exercise.track === "civil" ? "whitespace-pre-line" : ""}`}>
-          {exercise.instructions}
+          <Linkify text={exercise.instructions} />
         </p>
       ))}
 
@@ -2305,7 +2358,7 @@ function ExerciseDetail({ exercise, setView, track, currentUser, priorSubmission
 
       {(exercise.type === "reading" || (isCambridge && exercise.type === "grammar")) && exercise.passage && (
         <div className="p-5 mb-8 border text-sm leading-relaxed whitespace-pre-line" style={{ borderColor: colors.line, backgroundColor: colors.card, color: colors.ink, ...sans }}>
-          {exercise.passage}
+          <Linkify text={exercise.passage} />
         </div>
       )}
 
@@ -2340,7 +2393,7 @@ function ExerciseDetail({ exercise, setView, track, currentUser, priorSubmission
       {exercise.type === "writing" ? (
         <div>
           <div className={`p-5 border text-sm leading-relaxed ${exercise.track === "civil" ? "whitespace-pre-line" : ""}`} style={{ borderColor: colors.line, backgroundColor: colors.card, color: colors.ink, ...sans }}>
-            {exercise.passage}
+            <Linkify text={exercise.passage} />
           </div>
           {exercise.minWords > 0 && (
             <p style={{ ...sans, color: "#5B6472" }} className="text-xs mt-3">
@@ -2510,7 +2563,7 @@ function ArticleDetail({ article, setView }) {
       </h1>
       <div style={{ ...sans, color: colors.ink }} className="space-y-4 text-[15px] leading-relaxed">
         {article.body.split("\n").filter(Boolean).map((para, i) => (
-          <p key={i}>{para}</p>
+          <p key={i}><Linkify text={para} /></p>
         ))}
       </div>
     </div>
