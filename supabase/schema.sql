@@ -411,3 +411,22 @@ on conflict (id) do nothing;
 -- 2. Then run, replacing the email:
 --   update profiles set is_admin = true, status = 'approved'
 --   where id = (select id from auth.users where email = 'you@example.com');
+
+-- Removes a student's login account. Profile, results, drafts, notes and activity go with it (cascade).
+create or replace function public.delete_student(p_user uuid)
+returns void
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Solo el administrador puede eliminar alumnos.';
+  end if;
+  if p_user = auth.uid() or exists (select 1 from public.profiles where id = p_user and is_admin) then
+    raise exception 'No se puede eliminar una cuenta de administrador.';
+  end if;
+  delete from auth.users where id = p_user;
+end;
+$$;
+revoke execute on function public.delete_student(uuid) from public, anon;
+grant execute on function public.delete_student(uuid) to authenticated;

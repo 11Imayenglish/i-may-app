@@ -151,6 +151,7 @@ const DEFAULT_CONFIG = {
     footerText: "prototipo de demostración.",
     contactEmail: "",
     contactPhone: "",
+    reviewsNote: "Opiniones de nuestros alumnos, que nos llegan directamente o por otros medios (por ejemplo, Google) y publica la academia. Solo publicamos reseñas de quienes han sido alumnos.",
     civil: {
       label: "Civil",
       eyebrow: "Inglés profesional · Online · A2 – C1",
@@ -831,6 +832,17 @@ function StarRating({ rating, size = 14, color }) {
   );
 }
 
+// Required information for published reviews: where they come from and how they are checked.
+function ReviewsNote() {
+  const { cfg, sans } = useTheme();
+  if (!cfg.copy.reviewsNote?.trim()) return null;
+  return (
+    <p style={{ ...sans, color: "#5B6472" }} className="text-xs mt-3 leading-relaxed">
+      {cfg.copy.reviewsNote}
+    </p>
+  );
+}
+
 function ReviewsBlock({ reviews, setView }) {
   const { cfg, colors, serif, sans } = useTheme();
   if (!reviews.length) return null;
@@ -861,6 +873,7 @@ function ReviewsBlock({ reviews, setView }) {
           </div>
         ))}
       </div>
+      <ReviewsNote />
     </section>
   );
 }
@@ -878,6 +891,7 @@ function AllReviewsView({ reviews, setView }) {
       <p style={{ ...sans, color: "#5B6472" }} className="text-sm mb-8">
         {reviews.length} reseña{reviews.length === 1 ? "" : "s"} de nuestros alumnos.
       </p>
+      <div className="-mt-6 mb-8"><ReviewsNote /></div>
       {reviews.length === 0 ? (
         <p style={{ ...sans, color: "#5B6472" }}>Todavía no hay reseñas publicadas.</p>
       ) : (
@@ -6131,11 +6145,13 @@ function StudentsTab({ users, setUsers, currentAdminId, submissions, exercises, 
     }
   }
   async function handleDelete(id) {
+    const u = users.find((x) => x.id === id);
+    if (!window.confirm(`¿Eliminar definitivamente la cuenta de ${u?.name || u?.email || "este alumno"}? Se borran su acceso, su foto, sus resultados y su ficha. No se puede deshacer.`)) return;
     try {
       await api.deleteProfile(id);
-      setUsers((prev) => prev.filter((u) => u.id !== id));
+      setUsers((prev) => prev.filter((x) => x.id !== id));
     } catch {
-      /* leave the row in place so the admin can retry */
+      window.alert("No se pudo eliminar la cuenta. Inténtalo de nuevo.");
     }
   }
 
@@ -6654,7 +6670,7 @@ function emptyReviewForm() {
   return { authorName: "", rating: 5, body: "" };
 }
 
-function ReviewsTab({ reviews, setReviews }) {
+function ReviewsTab({ reviews, setReviews, updateConfig }) {
   const { cfg, sans, serif } = useTheme();
   const [form, setForm] = useState(emptyReviewForm());
   const [message, setMessage] = useState("");
@@ -6710,6 +6726,16 @@ function ReviewsTab({ reviews, setReviews }) {
           En la portada solo se ven <strong>3</strong> reseñas — marca con la estrella cuáles quieres destacar ahí (llevas {featuredCount}
           {" "}marcadas). El resto se ven igualmente si alguien pincha en "Ver todas las reseñas".
         </p>
+        <label className="text-sm block mb-6" style={sans}>
+          Aviso bajo las reseñas (la ley obliga a decir de dónde salen y si compruebas que son de alumnos; escribe solo lo que sea cierto)
+          <textarea
+            value={cfg.copy.reviewsNote}
+            onChange={(e) => updateConfig({ copy: { ...cfg.copy, reviewsNote: e.target.value } })}
+            rows={3}
+            className="mt-1 w-full border px-3 py-2 text-sm"
+            style={{ borderColor: cfg.colors.line }}
+          />
+        </label>
         <form onSubmit={handleSubmit} className="space-y-4">
           <label className="text-sm block" style={sans}>
             Nombre de quien la escribió
@@ -7246,7 +7272,7 @@ function AdminPanel({ exercises, setExercises, articles, setArticles, materials,
 
       {tab === "content" && <ContentTab exercises={exercises} setExercises={setExercises} track={track} />}
       {tab === "articles" && <ArticlesTab articles={articles} setArticles={setArticles} track={track} />}
-      {tab === "reviews" && <ReviewsTab reviews={reviews} setReviews={setReviews} />}
+      {tab === "reviews" && <ReviewsTab reviews={reviews} setReviews={setReviews} updateConfig={updateConfig} />}
       {tab === "materials" && <MaterialsTab materials={materials} setMaterials={setMaterials} track={track} updateConfig={updateConfig} />}
       {tab === "students" && <StudentsTab users={users} setUsers={setUsers} currentAdminId={profile?.id} submissions={submissions} exercises={exercises} materials={materials} />}
       {tab === "progress" && <ProgressTab users={users} submissions={submissions} />}

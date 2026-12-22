@@ -123,6 +123,7 @@ No vendemos tus datos. Solo los compartimos con proveedores que nos prestan serv
 - **Supabase** — base de datos, autenticación y almacenamiento de archivos de la plataforma.
 - **Vercel** — alojamiento de la página web.
 - **Resend** — envío de correos electrónicos de la cuenta (confirmación y recuperación de contraseña).
+- **Google (Google Workspace)** — correo electrónico de la academia, por el que se reciben las consultas y las redacciones para corregir.
 También podremos comunicar datos a las administraciones y autoridades cuando una ley lo exija.
 
 ## 6. Transferencias internacionales
@@ -299,7 +300,7 @@ Esta página resume cómo {{marca}} cumple el Reglamento (UE) 2016/679 (RGPD) y 
 - **Comunicaciones** — correos de cuenta y respuestas a consultas; base: contrato / interés legítimo.
 
 ## 4. Encargados de tratamiento y transferencias
-Trabajamos con proveedores (Supabase, Vercel, Resend) con los que se han aceptado las condiciones de encargo de tratamiento del art. 28 RGPD. Cuando hay transferencias fuera del EEE se apoyan en garantías adecuadas (cláusulas contractuales tipo o marco de privacidad UE-EE. UU.).
+Trabajamos con proveedores (Supabase, Vercel, Resend y Google) con los que se han aceptado las condiciones de encargo de tratamiento del art. 28 RGPD. Cuando hay transferencias fuera del EEE se apoyan en garantías adecuadas (cláusulas contractuales tipo o marco de privacidad UE-EE. UU.).
 
 ## 5. Tus derechos
 Puedes ejercer los derechos de acceso, rectificación, supresión, oposición, limitación y portabilidad, y retirar tu consentimiento, escribiendo a {{emailDerechos}}. Respondemos en un plazo máximo de un mes. También puedes reclamar ante la Agencia Española de Protección de Datos (www.aepd.es).

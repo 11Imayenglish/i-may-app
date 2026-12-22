@@ -180,8 +180,15 @@ export async function updateProfileLevel(id, level) {
 // Revokes the student's access to the app. It does not delete the underlying
 // Supabase Auth account — that requires the service_role key, which must never
 // ship to the browser. Remove the auth user from the Supabase dashboard if needed.
+// Full erasure (RGPD): the profile photo and then the login account itself; the
+// profile, results, notes and activity are removed with it by the database.
 export async function deleteProfile(id) {
-  const { error } = await supabase.from("profiles").delete().eq("id", id);
+  const { data: files } = await supabase.storage.from("media").list(`avatars/${id}`);
+  if (files?.length) {
+    const { error: fileError } = await supabase.storage.from("media").remove(files.map((f) => `avatars/${id}/${f.name}`));
+    if (fileError) throw fileError;
+  }
+  const { error } = await supabase.rpc("delete_student", { p_user: id });
   if (error) throw error;
 }
 
