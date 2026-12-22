@@ -1,3 +1,4 @@
+import { LEGAL_PAGES, LEGAL_FIELDS, LEGAL_DEFAULT_OWNER, LEGAL_DATE, renderLegalSource, legalTemplate, missingLegalFields } from "./legal";
 import { useState, useEffect, useCallback, useMemo, useRef, createContext, useContext, Component, Fragment } from "react";
 import {
   BookOpen,
@@ -65,17 +66,9 @@ const FONT_BODY_OPTIONS = [
   { id: "system", label: "Sans del sistema", family: "-apple-system, system-ui, sans-serif" },
 ];
 
-function useAcademyFonts() {
-  useEffect(() => {
-    if (document.getElementById("imay-fonts")) return;
-    const link = document.createElement("link");
-    link.id = "imay-fonts";
-    link.rel = "stylesheet";
-    link.href =
-      "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Playfair+Display:wght@400;600;700&family=Merriweather:wght@400;700&family=Source+Sans+3:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Nunito+Sans:wght@400;600;700&display=swap";
-    document.head.appendChild(link);
-  }, []);
-}
+// The fonts are bundled with the site (src/fonts.js): no request to Google, so no
+// visitor data is sent to third parties and no consent is needed for them.
+function useAcademyFonts() {}
 
 /* ------------------------------------------------------------------ */
 /*  Color helpers — derive soft/deep tints from a single accent color  */
@@ -124,6 +117,8 @@ const DEFAULT_CONFIG = {
   articlesLabel: "Artículos",
   // Theory can't be selected, copied, dragged or printed by students (admin switch in the Teoría tab).
   protectTheory: true,
+  // Data of the owner for the legal texts, and optional custom text per page.
+  legal: { owner: LEGAL_DEFAULT_OWNER, overrides: {}, updated: "" },
   // Theory "tabs" (Unidad 1, Vocabulario…) per área + nivel + categoría, in display order.
   theorySections: [],
   // Line under each category card on the home page; {n} is the number of exercises.
@@ -184,6 +179,11 @@ function mergeConfig(saved) {
     categoryLabels: { ...DEFAULT_CONFIG.categoryLabels, ...(s.categoryLabels || {}) },
     icons: { ...DEFAULT_CONFIG.icons, ...(s.icons || {}) },
     theorySections: Array.isArray(s.theorySections) ? s.theorySections : [],
+    legal: {
+      owner: { ...LEGAL_DEFAULT_OWNER, ...(s.legal?.owner || {}) },
+      overrides: { ...(s.legal?.overrides || {}) },
+      updated: s.legal?.updated || "",
+    },
     categoryCounts: Object.fromEntries(
       Object.keys(DEFAULT_CONFIG.categoryCounts).map((key) => [key, { ...DEFAULT_CONFIG.categoryCounts[key], ...(s.categoryCounts?.[key] || {}) }])
     ),
@@ -2644,6 +2644,17 @@ function AuthScreen({ mode, setMode, form, setForm, error, info, busy, onSignup,
             style={{ borderColor: colors.line }}
           />
         )}
+        {isSignup && (
+          <label className="flex items-start gap-2 text-xs leading-relaxed cursor-pointer" style={{ ...sans, color: "#5B6472" }}>
+            <input type="checkbox" checked={!!form.accepted} onChange={(e) => setForm((f) => ({ ...f, accepted: e.target.checked }))} className="mt-0.5" />
+            <span>
+              He leído y acepto el{" "}
+              <a href="#legal=aviso-legal" target="_blank" rel="noopener noreferrer" className="underline">aviso legal</a>, la{" "}
+              <a href="#legal=privacidad" target="_blank" rel="noopener noreferrer" className="underline">política de privacidad</a> y las{" "}
+              <a href="#legal=condiciones" target="_blank" rel="noopener noreferrer" className="underline">condiciones de contratación</a>.
+            </span>
+          </label>
+        )}
         {info && (
           <p style={{ ...sans, color: colors.success }} className="text-xs">
             {info}
@@ -2816,7 +2827,7 @@ function StudentAuthGate({ profile, onLogout, children }) {
   // Login first: most people arriving here already have an approved account, and
   // registering a second time does not give them access (or a new password).
   const [mode, setMode] = useState("login");
-  const [form, setForm] = useState({ name: "", email: "", password: "", confirm: "" });
+  const [form, setForm] = useState({ name: "", email: "", password: "", confirm: "", accepted: false });
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2833,9 +2844,18 @@ function StudentAuthGate({ profile, onLogout, children }) {
       setError("Las contraseñas no coinciden.");
       return;
     }
+    if (!form.accepted) {
+      setError("Para crear tu cuenta debes aceptar el aviso legal, la política de privacidad y las condiciones.");
+      return;
+    }
     setBusy(true);
     try {
-      const result = await api.signUp({ name: form.name.trim(), email: form.email.trim().toLowerCase(), password: form.password });
+      const result = await api.signUp({
+        name: form.name.trim(),
+        email: form.email.trim().toLowerCase(),
+        password: form.password,
+        consent: { accepted_terms_at: new Date().toISOString(), accepted_terms_version: LEGAL_DATE },
+      });
       if (result.user && Array.isArray(result.user.identities) && result.user.identities.length === 0) {
         // Supabase hides whether an email exists; this shape means it already does.
         setInfo("Ese email ya tiene una cuenta. No hace falta registrarse otra vez: inicia sesión, o pulsa «¿Olvidaste tu contraseña?» si no la recuerdas.");
@@ -5561,7 +5581,7 @@ function PlanBadge({ plan, planStartDate, colors, sans }) {
 
 // What the student sees about themselves: optional photo, contracted plan and
 // expiry, and progress in percentages. Never shows the teacher's private notes.
-function MyProfileView({ profile, track, exercises, submissions, onProfileChange }) {
+function MyProfileView({ profile, track, exercises, submissions, onProfileChange, setView }) {
   const { cfg, colors, serif, sans, trackInfo, activity } = useTheme();
   const t = trackInfo(track);
   const [busy, setBusy] = useState(false);
@@ -5613,6 +5633,7 @@ function MyProfileView({ profile, track, exercises, submissions, onProfileChange
   const totalAvail = rows.reduce((a, r) => a + r.available, 0);
   const completion = totalAvail ? Math.round((totalDone / totalAvail) * 100) : 0;
 
+  const rightsEmail = (cfg.legal.owner.emailDerechos || "").trim() || cfg.legal.owner.email || cfg.copy.contactEmail;
   return (
     <div className="max-w-3xl mx-auto px-6 py-12 space-y-10">
       <div className="flex items-center gap-5 flex-wrap">
@@ -5704,6 +5725,29 @@ function MyProfileView({ profile, track, exercises, submissions, onProfileChange
               </div>
             );
           })}
+        </div>
+      </div>
+
+      <div>
+        <h3 style={{ ...serif, color: colors.ink }} className="text-lg font-semibold mb-3">Mis datos y privacidad</h3>
+        <div className="p-5 border space-y-3" style={{ borderColor: colors.line, backgroundColor: colors.card }}>
+          <p style={{ ...sans, color: "#5B6472" }} className="text-sm">
+            Puedes pedir en cualquier momento acceso a tus datos, que los corrijamos, que los eliminemos (baja de tu cuenta) o limitar su uso. Escríbenos y te respondemos en un máximo de un mes.
+          </p>
+          <div className="flex flex-wrap gap-3 items-center">
+            {rightsEmail && (
+              <a
+                href={`mailto:${rightsEmail}?subject=${encodeURIComponent("Ejercicio de derechos de protección de datos")}&body=${encodeURIComponent(`Hola, soy ${profile.name || ""} (${profile.email}) y quiero ejercer mi derecho de: `)}`}
+                className="px-3 py-1.5 text-xs font-semibold rounded-sm"
+                style={{ ...sans, backgroundColor: colors.ink, color: colors.bg }}
+              >
+                Escribir para ejercer mis derechos
+              </a>
+            )}
+            <button type="button" onClick={() => setView({ name: "legal", page: "privacidad" })} className="text-xs underline" style={{ ...sans, color: "#5B6472" }}>
+              Política de privacidad
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -7140,7 +7184,7 @@ function AdvancedTab({ cfg, onReset }) {
 /* ------------------------------------------------------------------ */
 /*  Admin — root panel with tabs                                        */
 /* ------------------------------------------------------------------ */
-function AdminPanel({ exercises, setExercises, articles, setArticles, materials, setMaterials, reviews, setReviews, track, cfg, updateConfig, resetConfig, customLogo, onSetCustomLogo, onClearCustomLogo, profile }) {
+function AdminPanel({ exercises, setExercises, articles, setArticles, materials, setMaterials, reviews, setReviews, track, cfg, updateConfig, resetConfig, customLogo, onSetCustomLogo, onClearCustomLogo, profile, setView }) {
   const { serif, sans } = useTheme();
   const [tab, setTab] = useState("content");
   const [users, setUsers] = useState([]);
@@ -7166,6 +7210,7 @@ function AdminPanel({ exercises, setExercises, articles, setArticles, materials,
     { key: "appearance", label: "Apariencia", icon: Palette },
     { key: "categories", label: "Categorías", icon: Smile },
     { key: "emojis", label: "Emojis", icon: Sparkles },
+    { key: "legal", label: "Legal", icon: FileText },
     { key: "cards", label: "Tarjetas y Writing", icon: LayoutGrid },
     { key: "texts", label: "Textos", icon: TypeIcon },
     { key: "access", label: "Acceso", icon: KeyRound },
@@ -7209,6 +7254,7 @@ function AdminPanel({ exercises, setExercises, articles, setArticles, materials,
       {tab === "appearance" && <AppearanceTab cfg={cfg} updateConfig={updateConfig} customLogo={customLogo} onSetCustomLogo={onSetCustomLogo} onClearCustomLogo={onClearCustomLogo} />}
       {tab === "categories" && <CategoriesTab cfg={cfg} updateConfig={updateConfig} />}
       {tab === "emojis" && <EmojisTab cfg={cfg} updateConfig={updateConfig} />}
+      {tab === "legal" && <LegalTab cfg={cfg} updateConfig={updateConfig} setView={setView} />}
       {tab === "cards" && <CardsTab cfg={cfg} updateConfig={updateConfig} />}
       {tab === "texts" && <TextsTab cfg={cfg} updateConfig={updateConfig} />}
       {tab === "access" && <AccessTab profile={profile} />}
@@ -7260,6 +7306,316 @@ class ErrorBoundary extends Component {
 /* ------------------------------------------------------------------ */
 /*  Root                                                                */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/*  Legal pages, cookie consent                                         */
+/* ------------------------------------------------------------------ */
+const CONSENT_KEY = "imay:cookieConsent";
+const CONSENT_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
+
+function readConsent() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CONSENT_KEY) || "null");
+    if (!c || typeof c.ts !== "number" || Date.now() - c.ts > CONSENT_MAX_AGE_MS) return null;
+    return c;
+  } catch {
+    return null;
+  }
+}
+
+function saveConsent(optional) {
+  const c = { v: 1, optional: !!optional, ts: Date.now() };
+  try { localStorage.setItem(CONSENT_KEY, JSON.stringify(c)); } catch { /* the choice just isn't remembered */ }
+  return c;
+}
+
+// Banner (first visit) + settings window (also opened from the footer). Accepting and
+// rejecting are equally easy. No optional cookies are used today; this keeps the
+// consent ready and recorded for the day one is added.
+function CookieConsent({ consent, setConsent, prefsOpen, setPrefsOpen, setView }) {
+  const { cfg, colors, serif, sans } = useTheme();
+  const [optional, setOptional] = useState(!!consent?.optional);
+  useEffect(() => setOptional(!!consent?.optional), [consent, prefsOpen]);
+  const choose = (value) => {
+    setConsent(saveConsent(value));
+    setPrefsOpen(false);
+  };
+  const btn = "px-4 py-2 text-sm font-semibold rounded-sm border";
+  const solid = { ...sans, backgroundColor: colors.ink, color: colors.bg, borderColor: colors.ink };
+  const plain = { ...sans, backgroundColor: colors.card, color: colors.ink, borderColor: colors.ink };
+  const toLegal = (page) => {
+    setPrefsOpen(false);
+    setView({ name: "legal", page });
+  };
+
+  if (prefsOpen) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ backgroundColor: "rgba(0,0,0,0.45)" }} role="dialog" aria-modal="true" aria-label="Configuración de cookies">
+        <div className="w-full max-w-lg p-6 border max-h-[90vh] overflow-y-auto" style={{ backgroundColor: colors.bg, borderColor: colors.line }}>
+          <h3 style={{ ...serif, color: colors.ink }} className="text-xl font-semibold mb-2">Configuración de cookies</h3>
+          <p style={{ ...sans, color: "#5B6472" }} className="text-sm mb-4">
+            Elige qué tipos de cookies permites. Puedes cambiarlo cuando quieras desde «Configurar cookies» en el pie de página.
+          </p>
+          <div className="space-y-3 mb-5">
+            <div className="p-3 border" style={{ borderColor: colors.line, backgroundColor: colors.card }}>
+              <div className="flex items-center justify-between gap-3">
+                <strong style={{ ...sans, color: colors.ink }} className="text-sm">Necesarias</strong>
+                <span style={{ ...sans, color: "#5B6472" }} className="text-xs">Siempre activas</span>
+              </div>
+              <p style={{ ...sans, color: "#5B6472" }} className="text-xs mt-1">
+                Imprescindibles para que la web funcione: mantener tu sesión iniciada, recordar tu área (civil o militar) y guardar esta elección.
+              </p>
+            </div>
+            <label className="p-3 border block cursor-pointer" style={{ borderColor: colors.line, backgroundColor: colors.card }}>
+              <div className="flex items-center justify-between gap-3">
+                <strong style={{ ...sans, color: colors.ink }} className="text-sm">Analíticas y de terceros (opcionales)</strong>
+                <input type="checkbox" checked={optional} onChange={(e) => setOptional(e.target.checked)} aria-label="Permitir cookies opcionales" />
+              </div>
+              <p style={{ ...sans, color: "#5B6472" }} className="text-xs mt-1">
+                Hoy no usamos ninguna. Si en el futuro añadimos estadísticas u otros servicios de terceros, solo se activarán si lo permites aquí.
+              </p>
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={() => choose(false)} className={btn} style={plain}>Rechazar opcionales</button>
+            <button onClick={() => choose(optional)} className={btn} style={plain}>Guardar mi elección</button>
+            <button onClick={() => choose(true)} className={btn} style={solid}>Aceptar todas</button>
+          </div>
+          <button onClick={() => toLegal("cookies")} className="mt-4 text-xs underline" style={{ ...sans, color: "#5B6472" }}>
+            Leer la política de cookies
+          </button>
+          {consent && (
+            <button onClick={() => setPrefsOpen(false)} className="mt-4 ml-4 text-xs underline" style={{ ...sans, color: "#5B6472" }}>
+              Cerrar
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  if (consent) return null;
+  return (
+    <div className="fixed bottom-0 inset-x-0 z-40 p-4" role="region" aria-label="Aviso de cookies">
+      <div className="max-w-4xl mx-auto p-5 border shadow-lg flex flex-col md:flex-row md:items-center gap-4" style={{ backgroundColor: colors.bg, borderColor: colors.line }}>
+        <p style={{ ...sans, color: colors.ink }} className="text-sm flex-1 leading-relaxed">
+          Esta web usa solo almacenamiento técnico necesario para funcionar (por ejemplo, mantener tu sesión). No usamos cookies de publicidad ni de seguimiento. Puedes
+          configurar qué permites y leer la{" "}
+          <button onClick={() => toLegal("cookies")} className="underline">política de cookies</button>.
+        </p>
+        <div className="flex flex-wrap gap-2 shrink-0">
+          <button onClick={() => choose(false)} className={btn} style={plain}>Rechazar opcionales</button>
+          <button onClick={() => setPrefsOpen(true)} className={btn} style={plain}>Configurar</button>
+          <button onClick={() => choose(true)} className={btn} style={solid}>Aceptar todas</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LegalInline({ text, setView }) {
+  return text.split(/(\*\*[^*]+\*\*|\[\[[\w-]+\]\]|\[pendiente de completar\])/g).map((part, i) => {
+    if (/^\*\*[^*]+\*\*$/.test(part)) return <strong key={i}>{part.slice(2, -2)}</strong>;
+    if (part === "[pendiente de completar]") return <mark key={i} style={{ backgroundColor: "#fde68a", padding: "0 3px" }}>{part}</mark>;
+    const m = part.match(/^\[\[([\w-]+)\]\]$/);
+    if (m) {
+      const page = LEGAL_PAGES.find((p) => p.key === m[1]);
+      if (!page) return part;
+      return (
+        <button key={i} type="button" onClick={() => setView({ name: "legal", page: page.key })} className="underline text-left" style={{ color: "#1d4ed8" }}>
+          {page.short}
+        </button>
+      );
+    }
+    return <Linkify key={i} text={part} />;
+  });
+}
+
+function LegalText({ source, setView }) {
+  const { colors, serif, sans } = useTheme();
+  const blocks = [];
+  source.split("\n").forEach((raw) => {
+    const line = raw.trimEnd();
+    const last = blocks[blocks.length - 1];
+    if (!line.trim()) {
+      blocks.push({ type: "gap" });
+    } else if (line.startsWith("## ")) {
+      blocks.push({ type: "h", text: line.slice(3) });
+    } else if (line.startsWith("- ")) {
+      if (last?.type === "ul") last.items.push(line.slice(2));
+      else blocks.push({ type: "ul", items: [line.slice(2)] });
+    } else if (line.startsWith("> ")) {
+      if (last?.type === "quote") last.lines.push(line.slice(2));
+      else blocks.push({ type: "quote", lines: [line.slice(2)] });
+    } else if (last?.type === "p") {
+      last.lines.push(line);
+    } else {
+      blocks.push({ type: "p", lines: [line] });
+    }
+  });
+  return (
+    <div style={{ ...sans, color: colors.ink }} className="text-[15px] leading-relaxed space-y-3">
+      {blocks.map((b, i) => {
+        if (b.type === "gap") return null;
+        if (b.type === "h") return <h2 key={i} style={{ ...serif, color: colors.ink }} className="text-xl font-semibold pt-4">{b.text}</h2>;
+        if (b.type === "ul") return <ul key={i} className="list-disc pl-6 space-y-1.5">{b.items.map((it, j) => <li key={j}><LegalInline text={it} setView={setView} /></li>)}</ul>;
+        if (b.type === "quote") {
+          return (
+            <blockquote key={i} className="border-l-4 pl-4 py-1 space-y-1 text-sm" style={{ borderColor: colors.line, color: "#5B6472" }}>
+              {b.lines.map((l, j) => <p key={j}><LegalInline text={l} setView={setView} /></p>)}
+            </blockquote>
+          );
+        }
+        return <p key={i} className="whitespace-pre-line"><LegalInline text={b.lines.join("\n")} setView={setView} /></p>;
+      })}
+    </div>
+  );
+}
+
+function LegalPage({ pageKey, setView }) {
+  const { cfg, colors, serif, sans } = useTheme();
+  const page = LEGAL_PAGES.find((p) => p.key === pageKey) || LEGAL_PAGES[0];
+  const source = renderLegalSource(page.key, cfg.legal.owner, { web: "englishimay.com", marca: cfg.siteName, fecha: cfg.legal.updated || LEGAL_DATE }, cfg.legal.overrides[page.key]);
+  return (
+    <div className="max-w-3xl mx-auto px-6 py-12">
+      <button onClick={() => setView({ name: "home" })} className="flex items-center gap-1 text-sm mb-6" style={{ ...sans, color: "#5B6472" }}>
+        <ChevronLeft size={16} /> Volver al inicio
+      </button>
+      <h1 style={{ ...serif, color: colors.ink }} className="text-3xl font-semibold mb-6 leading-tight">{page.title}</h1>
+      <LegalText source={source} setView={setView} />
+      <div className="mt-12 pt-6 border-t" style={{ borderColor: colors.line }}>
+        <div style={{ ...sans, color: "#5B6472" }} className="text-xs uppercase tracking-widest font-semibold mb-3">Otras páginas legales</div>
+        <div className="flex flex-wrap gap-x-5 gap-y-2">
+          {LEGAL_PAGES.filter((p) => p.key !== page.key).map((p) => (
+            <button key={p.key} onClick={() => { setView({ name: "legal", page: p.key }); window.scrollTo(0, 0); }} className="text-sm underline" style={{ ...sans, color: colors.ink }}>
+              {p.short}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Admin: owner's data that fills the legal texts, and an optional custom text per page.
+function LegalTab({ cfg, updateConfig, setView }) {
+  const { sans, serif } = useTheme();
+  const legal = cfg.legal;
+  const [owner, setOwner] = useState(legal.owner);
+  const [updated, setUpdated] = useState(legal.updated || LEGAL_DATE);
+  const [openKey, setOpenKey] = useState(null);
+  const [draft, setDraft] = useState("");
+  const [message, setMessage] = useState("");
+  const missing = missingLegalFields(legal.owner);
+  const line = { borderColor: cfg.colors.line };
+
+  function saveOwner(e) {
+    e.preventDefault();
+    updateConfig({ legal: { ...legal, owner, updated: updated.trim() } });
+    setMessage("Datos guardados. Ya aparecen en las páginas legales.");
+  }
+  function openPage(key) {
+    setOpenKey(key === openKey ? null : key);
+    setDraft(legal.overrides[key] || "");
+  }
+  function saveOverride(key, value) {
+    const overrides = { ...legal.overrides };
+    if (value.trim()) overrides[key] = value;
+    else delete overrides[key];
+    updateConfig({ legal: { ...legal, overrides } });
+    setMessage(value.trim() ? "Texto personalizado guardado." : "Vuelve a usarse el texto automático.");
+  }
+
+  return (
+    <div className="max-w-3xl space-y-8">
+      <div className="p-4 border text-sm" style={{ ...line, backgroundColor: "#fffbeb", ...sans, color: "#5B6472" }}>
+        <strong style={{ color: cfg.colors.ink }}>Importante:</strong> estos textos son plantillas orientativas basadas en la normativa española y europea
+        (LSSI-CE, RGPD, LOPDGDD, Ley de Consumidores). Sirven de base sólida, pero cada negocio es distinto: antes de darlos por definitivos, pídele a un
+        abogado o a tu gestoría que los revise con tus datos reales (por ejemplo, si cobras IVA, si eres autónomo o sociedad, o si hay más proveedores).
+      </div>
+
+      <form onSubmit={saveOwner} className="space-y-4">
+        <div>
+          <h4 style={{ ...serif, color: cfg.colors.ink }} className="text-base font-semibold mb-1">Tus datos como titular</h4>
+          <p style={{ ...sans, color: "#5B6472" }} className="text-sm">
+            Se escriben automáticamente en todas las páginas legales. Mientras falte alguno, esa parte sale marcada como «[pendiente de completar]».
+          </p>
+          {missing.length > 0 && (
+            <p style={{ ...sans, color: cfg.colors.error }} className="text-sm mt-2">
+              Te falta rellenar: {missing.map((f) => f.label.split(" (")[0]).join(", ")}.
+            </p>
+          )}
+        </div>
+        <div className="grid sm:grid-cols-2 gap-3">
+          {LEGAL_FIELDS.map((f) => (
+            <label key={f.key} className="text-sm block" style={sans}>
+              {f.label}{f.required ? " *" : ""}
+              <input
+                value={owner[f.key] || ""}
+                onChange={(e) => setOwner((o) => ({ ...o, [f.key]: e.target.value }))}
+                placeholder={f.placeholder}
+                className="mt-1 w-full border px-3 py-2"
+                style={line}
+              />
+            </label>
+          ))}
+          <label className="text-sm block" style={sans}>
+            Fecha de última actualización de los textos
+            <input value={updated} onChange={(e) => setUpdated(e.target.value)} className="mt-1 w-full border px-3 py-2" style={line} />
+          </label>
+        </div>
+        <div className="flex items-center gap-3">
+          <button type="submit" className="px-5 py-2.5 text-sm font-semibold rounded-sm" style={{ ...sans, backgroundColor: cfg.colors.ink, color: cfg.colors.bg }}>
+            Guardar datos
+          </button>
+          {message && <span style={{ ...sans, color: "#5B6472" }} className="text-xs">{message}</span>}
+        </div>
+      </form>
+
+      <div>
+        <h4 style={{ ...serif, color: cfg.colors.ink }} className="text-base font-semibold mb-1">Páginas legales</h4>
+        <p style={{ ...sans, color: "#5B6472" }} className="text-sm mb-3">
+          Aparecen en el pie de página de la web. Si necesitas cambiar un texto entero (por ejemplo, tras revisarlo con un abogado), pulsa «Editar».
+        </p>
+        <ul className="space-y-2">
+          {LEGAL_PAGES.map((p) => (
+            <li key={p.key} className="border" style={{ ...line, backgroundColor: cfg.colors.card }}>
+              <div className="flex items-center justify-between gap-3 p-3">
+                <span style={{ ...sans, color: cfg.colors.ink }} className="text-sm font-medium">
+                  {p.title}
+                  {legal.overrides[p.key] && <span className="ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded-sm" style={{ backgroundColor: "#fef3c7", color: "#92400e" }}>Texto personalizado</span>}
+                </span>
+                <span className="flex items-center gap-3 shrink-0">
+                  <button type="button" onClick={() => setView({ name: "legal", page: p.key })} className="text-xs underline" style={{ ...sans, color: cfg.colors.ink }}>Ver</button>
+                  <button type="button" onClick={() => openPage(p.key)} className="text-xs underline" style={{ ...sans, color: cfg.colors.ink }}>{openKey === p.key ? "Cerrar" : "Editar"}</button>
+                </span>
+              </div>
+              {openKey === p.key && (
+                <div className="p-3 border-t space-y-2" style={line}>
+                  <p style={{ ...sans, color: "#5B6472" }} className="text-xs">
+                    Escribe el texto completo de esta página. Formato: <code>## Título</code>, <code>- punto de lista</code>, <code>**negrita**</code>, <code>[[privacidad]]</code> para enlazar a otra
+                    página legal. Puedes usar <code>{"{{titular}}"}</code>, <code>{"{{nif}}"}</code>, <code>{"{{domicilio}}"}</code>, <code>{"{{email}}"}</code>… para que se rellenen solos.
+                  </p>
+                  <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} className="w-full border px-3 py-2 text-sm font-mono" style={line} />
+                  <div className="flex items-center gap-4 flex-wrap">
+                    <button type="button" onClick={() => saveOverride(p.key, draft)} className="px-4 py-2 text-sm font-semibold rounded-sm" style={{ ...sans, backgroundColor: cfg.colors.ink, color: cfg.colors.bg }}>
+                      Guardar este texto
+                    </button>
+                    <button type="button" onClick={() => setDraft(legalTemplate(p.key).trim())} className="text-xs underline" style={{ ...sans, color: "#5B6472" }}>
+                      Cargar el texto automático para editarlo
+                    </button>
+                    <button type="button" onClick={() => { setDraft(""); saveOverride(p.key, ""); }} className="text-xs underline" style={{ ...sans, color: cfg.colors.error }}>
+                      Volver al texto automático
+                    </button>
+                  </div>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 // Set when someone arrives from an email link that is expired or already used.
 // Read at load time, before the auth library touches the address.
 const EMAIL_LINK_FAILED = typeof window !== "undefined" && /error_code=|error=access_denied/.test(window.location.hash);
@@ -7278,7 +7634,27 @@ export default function App() {
   const [recoveryMode, setRecoveryMode] = useState(false);
   const [cfg, setCfg] = useState(DEFAULT_CONFIG);
   const [customLogo, setCustomLogo] = useState(null);
-  const [view, setView] = useState({ name: "home" });
+  const [view, setView] = useState(() => {
+    const m = typeof window !== "undefined" ? window.location.hash.match(/^#legal=([\w-]+)/) : null;
+    return m && LEGAL_PAGES.some((p) => p.key === m[1]) ? { name: "legal", page: m[1] } : { name: "home" };
+  });
+  const [consent, setConsent] = useState(readConsent);
+  const [cookiePrefsOpen, setCookiePrefsOpen] = useState(false);
+  // Following a #legal=… link while the site is already open.
+  useEffect(() => {
+    const onHash = () => {
+      const m = window.location.hash.match(/^#legal=([\w-]+)/);
+      if (m && LEGAL_PAGES.some((p) => p.key === m[1])) setView({ name: "legal", page: m[1] });
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  // Legal pages get their own address (#legal=privacidad) so they can be linked and opened in a new tab.
+  useEffect(() => {
+    if (view.name === "legal") window.history.replaceState(null, "", `#legal=${view.page}`);
+    else if (window.location.hash.startsWith("#legal=")) window.history.replaceState(null, "", window.location.pathname);
+    if (view.name === "legal") window.scrollTo(0, 0);
+  }, [view]);
   const [track, setTrackState] = useState("civil");
   const [boundaryKey, setBoundaryKey] = useState(0);
   const [configReady, setConfigReady] = useState(false);
@@ -7464,9 +7840,11 @@ export default function App() {
       ) : (
         <PublicHome exercises={exercises} articles={articles} reviews={reviews} setView={setView} track={track} />
       );
+  } else if (view.name === "legal") {
+    content = <LegalPage pageKey={view.page} setView={setView} />;
   } else if (view.name === "my-profile") {
     content = profile ? (
-      <MyProfileView profile={profile} track={track} exercises={exercises} submissions={submissions} onProfileChange={setProfile} />
+      <MyProfileView profile={profile} track={track} exercises={exercises} submissions={submissions} onProfileChange={setProfile} setView={setView} />
     ) : null;
   } else if (view.name === "access") {
     // Reached from any "sign in to open this" prompt; the gate below shows the
@@ -7557,6 +7935,7 @@ export default function App() {
           onSetCustomLogo={setCustomLogoPersisted}
           onClearCustomLogo={clearCustomLogo}
           profile={profile}
+          setView={setView}
         />
       </AdminGate>
     );
@@ -7564,7 +7943,7 @@ export default function App() {
 
   // Everything can be browsed; opening an exercise, article or the account
   // screen ("detail", "article-detail", "access") needs an approved account.
-  const PUBLIC_VIEWS = ["home", "articles", "reviews", "temario", ...CATEGORY_KEYS];
+  const PUBLIC_VIEWS = ["home", "articles", "reviews", "temario", "legal", ...CATEGORY_KEYS];
   const gatedContent =
     view.name === "admin" || PUBLIC_VIEWS.includes(view.name) ? (
       content
@@ -7635,7 +8014,18 @@ export default function App() {
               Panel de administración
             </button>
           </div>
+          <nav aria-label="Información legal" className="max-w-6xl mx-auto px-6 mt-5 pt-4 border-t flex flex-wrap gap-x-5 gap-y-2" style={{ borderColor: cfg.colors.line, ...theme.sans }}>
+            {LEGAL_PAGES.map((p) => (
+              <button key={p.key} onClick={() => setView({ name: "legal", page: p.key })} className="text-xs underline" style={{ color: "#5B6472" }}>
+                {p.short}
+              </button>
+            ))}
+            <button onClick={() => setCookiePrefsOpen(true)} className="text-xs underline" style={{ color: "#5B6472" }}>
+              Configurar cookies
+            </button>
+          </nav>
         </footer>
+        <CookieConsent consent={consent} setConsent={setConsent} prefsOpen={cookiePrefsOpen} setPrefsOpen={setCookiePrefsOpen} setView={setView} />
       </div>
     </ThemeContext.Provider>
   );

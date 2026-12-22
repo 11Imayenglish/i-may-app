@@ -3,11 +3,12 @@ import { supabase } from "./supabase";
 /* ------------------------------------------------------------------ */
 /*  Auth                                                                */
 /* ------------------------------------------------------------------ */
-export async function signUp({ name, email, password }) {
+// "consent" is stored with the account as proof that the terms were accepted (RGPD accountability).
+export async function signUp({ name, email, password, consent = {} }) {
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
-    options: { data: { name } },
+    options: { data: { name, ...consent } },
   });
   if (error) throw error;
   return data;
