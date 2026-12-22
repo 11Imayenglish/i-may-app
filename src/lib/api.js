@@ -182,6 +182,35 @@ export async function updateProfileLevel(id, level) {
 // ship to the browser. Remove the auth user from the Supabase dashboard if needed.
 // Full erasure (RGPD): the profile photo and then the login account itself; the
 // profile, results, notes and activity are removed with it by the database.
+// Everything written in the database, for the admin to keep a copy on their own computer.
+// Uploaded files (audios, documents, images) and passwords are not part of it.
+const BACKUP_TABLES = {
+  profiles: "id",
+  exercises: "id",
+  materials: "id",
+  articles: "id",
+  reviews: "id",
+  site_config: "id",
+  submissions: "id",
+  activity: "item_id",
+  student_notes: "user_id",
+};
+
+export async function exportBackup() {
+  const tables = {};
+  for (const [table, key] of Object.entries(BACKUP_TABLES)) {
+    const rows = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await supabase.from(table).select("*").order(key).range(from, from + 999);
+      if (error) throw new Error(`${table}: ${error.message}`);
+      rows.push(...data);
+      if (data.length < 1000) break;
+    }
+    tables[table] = rows;
+  }
+  return { createdAt: new Date().toISOString(), tables };
+}
+
 export async function deleteProfile(id) {
   const { data: files } = await supabase.storage.from("media").list(`avatars/${id}`);
   if (files?.length) {

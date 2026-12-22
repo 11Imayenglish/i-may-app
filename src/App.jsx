@@ -7156,6 +7156,27 @@ function AdvancedTab({ cfg, onReset }) {
   const { sans, serif } = useTheme();
   const [confirming, setConfirming] = useState(false);
   const [done, setDone] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupMessage, setBackupMessage] = useState("");
+
+  async function handleBackup() {
+    setBackupBusy(true);
+    setBackupMessage("");
+    try {
+      const backup = await api.exportBackup();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 1)], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `copia-imay-${backup.createdAt.slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      const t = backup.tables;
+      setBackupMessage(`Copia descargada: ${t.exercises.length} ejercicios, ${t.materials.length} elementos de teoría y ${t.profiles.length} cuentas.`);
+    } catch (err) {
+      setBackupMessage(`No se pudo crear la copia (${err.message}).`);
+    }
+    setBackupBusy(false);
+  }
 
   async function handleReset() {
     await onReset();
@@ -7165,6 +7186,19 @@ function AdvancedTab({ cfg, onReset }) {
 
   return (
     <div className="max-w-xl space-y-6">
+      <div>
+        <h4 style={{ ...serif, color: cfg.colors.ink }} className="text-base font-semibold mb-2">Copia de seguridad</h4>
+        <p style={{ ...sans, color: "#5B6472" }} className="text-sm mb-3">
+          Descarga a tu ordenador todo lo escrito en la web: ejercicios, teoría, artículos, alumnos, resultados, tus notas y la configuración.
+          <strong> No incluye</strong> los audios, documentos ni imágenes subidos (guarda tus originales) ni las contraseñas. El archivo tiene
+          datos personales de tus alumnos: guárdalo en un sitio seguro y no lo compartas.
+        </p>
+        <button type="button" onClick={handleBackup} disabled={backupBusy} className="px-4 py-2 text-sm font-semibold rounded-sm disabled:opacity-50" style={{ ...sans, backgroundColor: cfg.colors.ink, color: cfg.colors.bg }}>
+          {backupBusy ? "Preparando…" : "Descargar copia de seguridad"}
+        </button>
+        {backupMessage && <p style={{ ...sans, color: "#5B6472" }} className="text-xs mt-2">{backupMessage}</p>}
+      </div>
+
       <div>
         <h4 style={{ ...serif, color: cfg.colors.ink }} className="text-base font-semibold mb-2 flex items-center gap-2">
           <RotateCcw size={16} /> Restablecer diseño y textos
@@ -7784,10 +7818,27 @@ export default function App() {
     });
   }, []);
 
+  // Only the design goes back to the original: legal data, theory tabs, saved emojis,
+  // contact details and the writing instructions are content and stay.
   const resetConfig = useCallback(async () => {
-    setCfg(DEFAULT_CONFIG);
-    await api.saveSiteConfig(DEFAULT_CONFIG);
-  }, []);
+    const next = {
+      ...DEFAULT_CONFIG,
+      legal: cfg.legal,
+      theorySections: cfg.theorySections,
+      emojiLibrary: cfg.emojiLibrary,
+      protectTheory: cfg.protectTheory,
+      copy: {
+        ...DEFAULT_CONFIG.copy,
+        contactEmail: cfg.copy.contactEmail,
+        contactPhone: cfg.copy.contactPhone,
+        reviewsNote: cfg.copy.reviewsNote,
+        civil: { ...DEFAULT_CONFIG.copy.civil, writingSubmission: cfg.copy.civil.writingSubmission },
+        military: { ...DEFAULT_CONFIG.copy.military, writingSubmission: cfg.copy.military.writingSubmission },
+      },
+    };
+    setCfg(next);
+    await api.saveSiteConfig(next);
+  }, [cfg]);
 
   const setCustomLogoPersisted = useCallback(async (value) => {
     try {
